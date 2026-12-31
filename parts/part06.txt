@@ -1,0 +1,326 @@
+rency = 0.35 + 0.65 * (age - 6) / 4 
+ end 
+ end 
+end 
+ 
+function Steps.mark(hit, preset, camera) 
+ local heading = Vector3.new(Body.velocity.X, 0, Body.velocity.Z) 
+ if preset.Footprints < 1 or heading.Magnitude < 1 then 
+ return 
+ end 
+ while #Steps.marks >= preset.Footprints do 
+ table.remove(Steps.marks, 1).part:Destroy() 
+ end 
+ local position = hit.Position + hit.Normal * 0.02 
+ local part = hiddenPart("GFX_Footprint", Vector3.new(0.55, 0.05, 1)) 
+ part.Material = hit.Material 
+ part.Color = surfaceColor(hit):Lerp(BLACK, 0.35) 
+ part.Transparency = 0.35 
+ part.CFrame = CFrame.lookAt(position, position + heading.Unit, hit.Normal) 
+ part.Parent = camera 
+ table.insert(Steps.marks, { part = part, born = os.clock() }) 
+end 
+ 
+function Steps.update(dt, preset, camera) 
+ if not (Settings.Physics.Footsteps and preset.Physics) then 
+ Steps.clear() 
+ return 
+ end 
+ Steps.fade() 
+ local root = Body.root 
+ if not root or Water.underwater then 
+ return 
+ end 
+ local stride = false 
+ if Body.grounded and Body.speed > 2 then 
+ Steps.travel += Body.speed * dt 
+ if Steps.travel >= 4.6 then 
+ Steps.travel, Steps.side, stride = 0, -Steps.side, true 
+ end 
+ end 
+ if not stride and Body.landed <= 0.1 then 
+ return 
+ end 
+ Steps.params.FilterDescendantsInstances = Util.ignoreList() 
+ local origin = root.Position + root.CFrame.RightVector * (0.45 * Steps.side) 
+ local hit = Workspace:Raycast(origin, Vector3.new(0, -8, 0), Steps.params) 
+ if not hit then 
+ return 
+ end 
+ 
+ local pool = poolFor(Steps, "GFX_Steps", 8, camera) 
+ local position = hit.Position + Vector3.new(0, 0.15, 0) 
+ pool.part.CFrame = CFrame.new(position) 
+ local power = if stride then math.clamp(Body.speed / 16, 0.4, 1.5) else 1 + Body.landed * 2 
+ local material = hit.Material 
+ if material == Enum.Material.Water or (Weather.current.wet > 0.6 and Probe.enclosure < 0.4) then 
+ burst(pool, position, rgb(205, 218, 235), 7 * power, 0.1, 6 * power, 0.35, -28) 
+ return 
+ end 
+ if Dusty[material] or Body.landed > 0.4 then 
+ local color = surfaceColor(hit):Lerp(Color3.new(1, 1, 1), 0.25) 
+ burst(pool, position, color, (if Dusty[material] then 5 else 3) * power, 0.35, 3 * power, 0.9, -1.5) 
+ end 
+ if stride and Printable[material] then 
+ Steps.mark(hit, preset, camera) 
+ end 
+end 
+ 
+-- [11i] NAPAS: uap di udara dingin, seirama dengan kelelahan 
+local Breath = { attachment = nil, emitter = nil, cycle = 0 } 
+ 
+function Breath.release() 
+ if Breath.attachment then 
+ Breath.attachment:Destroy() 
+ Breath.attachment, Breath.emitter = nil, nil 
+ end 
+end 
+ 
+function Breath.update(preset) 
+ local head = Body.character and Body.character:FindFirstChild("Head") 
+ if not (Settings.Physics.BreathVapor and preset.Physics and head) then 
+ Breath.release() 
+ return 
+ end 
+ if Breath.attachment and Breath.attachment.Parent ~= head then 
+ Breath.release() 
+ end 
+ if not Breath.attachment then 
+ Breath.attachment = make("Attachment", { Name = "GFX_Breath", Position = Vector3.new(0, -0.25, -0.7) }, head) 
+ Breath.emitter = make("ParticleEmitter", { 
+ Texture = Settings.Physics.SoftTexture, Enabled = false, Rate = 0, 
+ Color = ColorSequence.new(rgb(235, 240, 248)), Size = NumberSequence.new(0.25, 0.9), 
+ Transparency = NumberSequence.new(0.75, 1), Lifetime = NumberRange.new(0.7, 1.1), 
+ Speed = NumberRange.new(1, 1.8), SpreadAngle = Vector2.new(12, 12), 
+ EmissionDirection = Enum.NormalId.Front, Drag = 1.5, Acceleration = Vector3.new(0, 0.6, 0), 
+ LightInfluence = 1, LightEmission = 0, 
+ }, Breath.attachment) 
+ end 
+ 
+ local cycle = math.floor(Body.breathPhase / (math.pi * 2)) 
+ if cycle == Breath.cycle then 
+ return 
+ end 
+ Breath.cycle = cycle 
+ local hour = Lighting.ClockTime 
+ local cold = Weather.current.rain > 0.3 or Weather.name == "Fog" or Weather.name == "Snow" or hour < 7 or hour > 19.5 
+ if cold and Probe.enclosure < 0.4 and not Water.underwater then 
+ Breath.emitter:Emit(5) 
+ end 
+end 
+ 
+-- [11j] SHAKE: getaran ledakan, guruh, dan pendaratan keras 
+local Shake = { power = 0, time = 0, thunder = nil, lastFlash = 0 } 
+ 
+function Shake.add(power) 
+ Shake.power = math.min(1, Shake.power + power) 
+ if power >= 0.15 then 
+ Eyes.wait = 0 
+ end 
+end 
+ 
+function Shake.explosion(position) 
+ local camera = Workspace.CurrentCamera 
+ local distance = camera and (position - camera.CFrame.Position).Magnitude 
+ if distance and distance < 160 then 
+ Shake.add((1 - distance / 160) * 0.9) 
+ end 
+end 
+ 
+function Shake.update(dt, preset, camera) 
+ if not (Settings.Physics.CameraShake and preset.Physics) then 
+ Shake.power, Shake.thunder = 0, nil 
+ return 
+ end 
+ if Weather.flash > 0.9 and Shake.lastFlash <= 0.9 then 
+ Shake.thunder = (Lighting:GetAttribute("GFX_BoltDistance") or 1500) / 1225 
+ end 
+ Shake.lastFlash = Weather.flash 
+ if Shake.thunder then 
+ Shake.thunder -= dt 
+ if Shake.thunder <= 0 then 
+ Shake.thunder = nil 
+ Shake.add(0.35 * (1 - 0.5 * Probe.enclosure)) 
+ end 
+ end 
+ if Body.landed > 0.5 then 
+ Shake.add((Body.landed - 0.5) * 0.8) 
+ end 
+ 
+ Shake.power = math.max(Shake.power - dt * 1.4, 0) 
+ if Shake.power <= 0 or camera.CameraType ~= Enum.CameraType.Custom then 
+ return 
+ end 
+ Shake.time += dt 
+ local strength = Shake.power ^ 2 
+ local x = math.noise(Shake.time * 22, 0.5, 0) * strength 
+ local y = math.noise(0.5, Shake.time * 22, 0) * strength 
+ local roll = math.noise(0, 0.5, Shake.time * 16) * math.rad(4) * strength 
+ camera.CFrame *= CFrame.new(x, y, 0) * CFrame.Angles(0, 0, roll) 
+end 
+ 
+-- [11k] ANGIN: embusan naik turun (rumput Terrain, awan, dan partikel) 
+local Wind = { time = 0, timer = 0 } 
+ 
+function Wind.update(dt, preset) 
+ Wind.time += dt 
+ Wind.timer += dt 
+ if Wind.timer < 0.1 or not (Settings.Weather.ControlWind and Settings.Physics.WindGusts and preset.Physics) then 
+ return 
+ end 
+ Wind.timer = 0 
+ local gust = math.max(1 + math.noise(Wind.time * 0.25, 7.5, 0) * 1.2, 0.2) 
+ local turn = math.noise(0.5, Wind.time * 0.12, 3.5) * 0.9 
+ State.set(Workspace, "GlobalWind", CFrame.Angles(0, turn, 0):VectorToWorldSpace(Weather.current.wind) * gust) 
+end 
+ 
+-- [11l] AKUSTIK: gema sesuai ruangan dan material, teredam di bawah air 
+local Stony, Soft = {}, {} 
+for _, material in { 
+ Enum.Material.Concrete, Enum.Material.Brick, Enum.Material.Slate, Enum.Material.Rock, 
+ Enum.Material.Basalt, Enum.Material.Granite, Enum.Material.Marble, Enum.Material.Cobblestone, 
+ Enum.Material.Limestone, Enum.Material.CeramicTiles, 
+} do 
+ Stony[material] = true 
+end 
+for _, material in { Enum.Material.Wood, Enum.Material.WoodPlanks, Enum.Material.Fabric, Enum.Material.Carpet } do 
+ Soft[material] = true 
+end 
+ 
+local Acoustics = {} 
+ 
+function Acoustics.update(preset) 
+ local reverb = nil 
+ if Settings.Physics.Acoustics and preset.Physics then 
+ if Water.underwater then 
+ reverb = Enum.ReverbType.UnderWater 
+ elseif Probe.enclosure > 0.45 then 
+ if Stony[Probe.material] then 
+ reverb = if Probe.enclosure > 0.85 then Enum.ReverbType.Cave else Enum.ReverbType.StoneRoom 
+ elseif Soft[Probe.material] then 
+ reverb = Enum.ReverbType.LivingRoom 
+ else 
+ reverb = Enum.ReverbType.Room 
+ end 
+ end 
+ end 
+ if not reverb then 
+ State.restore(SoundService) 
+ elseif SoundService.AmbientReverb ~= reverb then 
+ State.set(SoundService, "AmbientReverb", reverb) 
+ end 
+end 
+ 
+-- [11m] KEHIDUPAN: debu melayang di siang hari, kunang-kunang di malam hari 
+local Life = { part = nil, dust = nil, fireflies = nil } 
+ 
+local function fading(peak) 
+ return NumberSequence.new({ 
+ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.25, peak), 
+ NumberSequenceKeypoint.new(0.75, peak), NumberSequenceKeypoint.new(1, 1), 
+ }) 
+end 
+ 
+function Life.build() 
+ Life.part = hiddenPart("GFX_AmbientLife", Vector3.new(44, 14, 44)) 
+ Life.dust = make("ParticleEmitter", { 
+ Texture = Settings.Physics.SoftTexture, Enabled = false, 
+ Color = ColorSequence.new(rgb(255, 244, 220)), Size = NumberSequence.new(0.07), 
+ Transparency = fading(0.5), Lifetime = NumberRange.new(4, 7), Speed = NumberRange.new(0.1, 0.5), 
+ SpreadAngle = Vector2.new(180, 180), LightInfluence = 1, LightEmission = 0.15, 
+ }, Life.part) 
+ Life.fireflies = make("ParticleEmitter", { 
+ Texture = Settings.Physics.SoftTexture, Enabled = false, 
+ Color = ColorSequence.new(rgb(196, 255, 110)), Size = NumberSequence.new(0.16), 
+ Transparency = fading(0), Lifetime = NumberRange.new(3, 5), Speed = NumberRange.new(0.6, 1.6), 
+ SpreadAngle = Vector2.new(180, 180), LightInfluence = 0, LightEmission = 1, 
+ }, Life.part) 
+end 
+ 
+function Life.destroy() 
+ if Life.part then 
+ Life.part:Destroy() 
+ Life.part, Life.dust, Life.fireflies = nil, nil, nil 
+ end 
+end 
+ 
+function Life.update(preset, camera) 
+ if not Settings.AmbientLife or preset.AmbientLife <= 0 then 
+ Life.destroy() 
+ return 
+ end 
+ if Life.part and Life.part.Parent ~= camera and not pcall(writeProperty, Life.part, "Parent", camera) then 
+ Life.destroy() 
+ end 
+ if not Life.part then 
+ Life.build() 
+ Life.part.Parent = camera 
+ end 
+ Life.part.CFrame = CFrame.new(camera.Focus.Position + Vector3.new(0, 3, 0)) 
+ 
+ local hour = Lighting.ClockTime 
+ local calm = Weather.current.rain < 0.05 and Weather.current.snow < 0.05 and not Water.underwater 
+ Life.dust.Rate = preset.AmbientLife 
+ Life.dust.Enabled = calm and hour > 7 and hour < 17.5 
+ Life.fireflies.Rate = preset.AmbientLife * 0.2 
+ Life.fireflies.Enabled = calm and (hour > 19.2 or hour < 5) and Probe.enclosure < 0.3 
+end 
+ 
+-- [12] ENVIRONMENT: gabungkan waktu + cuaca + probe, lalu tulis ke Lighting 
+local Environment = { sample = {}, timer = 0, lastPreset = nil } 
+ 
+function Environment.apply(preset) 
+ Effects.init() 
+ 
+ local clock 
+ if Settings.DayNight.Enabled then 
+ clock = DayNight.clock 
+ State.set(Lighting, "ClockTime", clock) 
+ State.set(Lighting, "GeographicLatitude", Settings.DayNight.Latitude) 
+ else 
+ clock = Lighting.ClockTime 
+ end 
+ 
+ local s = TimeOfDay.sample(clock, Environment.sample) 
+ local w = Weather.current 
+ local indirect = Settings.IndirectLight 
+ local look = Settings.Look 
+ local inside = if indirect.Enabled then Probe.enclosure else 0 
+ 
+ local brightness = s.brightness * w.light 
+ local ambient = s.ambient 
+ local outdoor = s.outdoor:Lerp(Util.gray(s.outdoor), w.grey * 0.7) 
+ local bounce = BLACK 
+ if indirect.Enabled then 
+ local level = math.clamp(brightness / 3, 0.12, 1) 
+ bounce = Color3.new(Probe.bounce.R * level, Probe.bounce.G * level, Probe.bounce.B * level) 
+ ambient = ambient:Lerp(bounce, indirect.BounceStrength):Lerp(BLACK, inside * indirect.IndoorDarkening) 
+ outdoor = outdoor:Lerp(bounce, indirect.BounceStrength * 0.4) 
+ end 
+ 
+ State.set(Lighting, "GlobalShadows", true) 
+ State.set(Lighting, "ShadowSoftness", preset.ShadowSoftness) 
+ local shade = 0 
+ if preset.Clouds then 
+ shade = math.clamp(math.noise(os.clock() * 0.05, 4.7) * 2.2, 0, 1) * math.clamp((w.cover - 0.2) * 1.5, 0, 0.8) 
+ end 
+ State.set(Lighting, "Brightness", brightness * (1 - 0.45 * shade)) 
+ State.set(Lighting, "ExposureCompensation", 
+ s.exposure + inside * indirect.EyeAdaptation + look.Exposure - Sun.glare * Settings.Sun.Adaptation) 
+ State.set(Lighting, "Ambient", ambient) 
+ State.set(Lighting, "OutdoorAmbient", outdoor) 
+ State.set(Lighting, "ColorShift_Top", s.shiftTop:Lerp(BLACK, w.grey)) 
+ State.set(Lighting, "ColorShift_Bottom", bounce:Lerp(BLACK, 0.8)) 
+ State.set(Lighting, "EnvironmentDiffuseScale", preset.EnvDiffuse * (1 - 0.4 * inside)) 
+ State.set(Lighting, "EnvironmentSpecularScale", preset.EnvSpecular * (1 - 0.2 * inside)) 
+ State.set(Lighting, "AmbientOcclusionIntensity", preset.AO) 
+ 
+ local objects = Effects.objects 
+ 
+ local atmosphere = objects.atmosphere 
+ State.set(atmosphere, "Color", s.atmColor:Lerp(Util.gray(s.atmColor), w.grey)) 
+ State.set(atmosphere, "Decay", s.atmDecay:Lerp(Util.gray(s.atmDecay), w.grey)) 
+ State.set(atmosphere, "Density", math.clamp(s.density + w.density, 0, 0.7)) 
+ State.set(atmosphere, "Offset", w.offset) 
+ State.set(atmosphere, "Haze", math.clamp(s.haze + w.haze, 0, 10)) 
+ State.set(atmosphere, "Glare", math.clamp(s.glare * w.glare + Sun.glare * 1.2, 0
