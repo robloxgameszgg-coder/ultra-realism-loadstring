@@ -1,0 +1,354 @@
+d 
+ 
+local originals = {} 
+ 
+local function change(instance, property, value) 
+ local record = originals[instance] or {} 
+ originals[instance] = record 
+ if not record[property] then 
+ record[property] = { instance[property] } 
+ end 
+ instance[property] = value 
+end 
+ 
+local function restore(instance) 
+ for property, box in originals[instance] or {} do 
+ pcall(function() 
+ instance[property] = box[1] 
+ end) 
+ end 
+ originals[instance] = nil 
+end 
+ 
+-- Bila tekstur asap bawaan gagal dimuat, pakai tekstur kilau 
+task.spawn(function() 
+ pcall(function() 
+ ContentProvider:PreloadAsync({ Settings.SmokeTexture }, function(_, status) 
+ if status == Enum.AssetFetchStatus.Failure then 
+ Settings.SmokeTexture = Settings.SparkTexture 
+ end 
+ end) 
+ end) 
+end) 
+ 
+local function emitter(parent, properties) 
+ properties.LightInfluence = properties.LightInfluence or 1 
+ return make("ParticleEmitter", properties, parent) 
+end 
+ 
+local function fade(peak) -- muncul halus lalu menghilang 
+ return NumberSequence.new({ 
+ NumberSequenceKeypoint.new(0, 1), 
+ NumberSequenceKeypoint.new(0.2, peak), 
+ NumberSequenceKeypoint.new(1, 1), 
+ }) 
+end 
+ 
+local function cellKey(x, z) 
+ return x * 1000003 + z 
+end 
+ 
+-- [2] RUMPUT 3D: melambai mengikuti angin, rebah saat diinjak 
+local CELL = if isMobile then 3 else 2.2 
+local Grass = { cells = {}, count = 0, spare = {}, offsets = {}, radius = 0, cursor = 1, timer = 0 } 
+local GrassMaterials = { [Enum.Material.Grass] = true, [Enum.Material.LeafyGrass] = true } 
+ 
+local function diskOffsets(radius) 
+ local list = {} 
+ for x = -radius, radius do 
+ for z = -radius, radius do 
+ if x * x + z * z <= radius * radius then 
+ table.insert(list, Vector2.new(x, z)) 
+ end 
+ end 
+ end 
+ table.sort(list, function(a, b) 
+ return a.Magnitude < b.Magnitude 
+ end) 
+ return list 
+end 
+ 
+function Grass.blade(hit, color) 
+ local part = table.remove(Grass.spare) or newPart("WedgePart", { Name = "GFX_Blade" }) 
+ local height, width = random:NextNumber(0.45, 1.1), random:NextNumber(0.14, 0.26) 
+ local dx, dz = random:NextNumber(-0.9, 0.9), random:NextNumber(-0.9, 0.9) 
+ local dy = -(hit.Normal.X * dx + hit.Normal.Z * dz) / hit.Normal.Y -- ikuti kemiringan 
+ local base = hit.Position + Vector3.new(dx, dy, dz) 
+ local rotation = CFrame.Angles(0, random:NextNumber(0, 6.28), 0) * CFrame.Angles(random:NextNumber(-0.25, 0.25), 0, 0) 
+ part.Size = Vector3.new(0.04, height, width) 
+ part.Color = color:Lerp(rgb(190, 180, 80), random:NextNumber(0, 0.25)):Lerp(rgb(20, 50, 15), random:NextNumber(0, 0.25)) 
+ part.CFrame = CFrame.new(base) * rotation * CFrame.new(0, height / 2, 0) 
+ part.Parent = folder 
+ return { part = part, base = base, rotation = rotation, height = height, seed = random:NextNumber(0, 10), bend = Vector3.zero } 
+end 
+ 
+function Grass.release(key) 
+ for _, blade in Grass.cells[key].blades do 
+ blade.part.Parent = nil 
+ table.insert(Grass.spare, blade.part) 
+ Grass.count -= 1 
+ end 
+ Grass.cells[key] = nil 
+end 
+ 
+function Grass.clear() 
+ for key in Grass.cells do 
+ Grass.release(key) 
+ end 
+ Grass.radius = 0 
+end 
+ 
+-- Rumput 3D asli Terrain (Decoration); bila gagal, bilah buatan dipakai 
+function Grass.decorate(on) 
+ if not terrain then 
+ return 
+ end 
+ if on then 
+ Grass.decorated = pcall(change, terrain, "Decoration", true) 
+ pcall(change, terrain, "GrassLength", 0.6) 
+ else 
+ restore(terrain) 
+ Grass.decorated = false 
+ end 
+end 
+ 
+function Grass.update(dt, center, feet) 
+ local limit = if Settings.Grass then amount("blades") else 0 
+ if limit == 0 then 
+ if Grass.count > 0 or next(Grass.cells) then 
+ Grass.clear() 
+ end 
+ return 
+ end 
+ local radius = math.floor(math.sqrt(limit / 3 / math.pi)) 
+ if radius ~= Grass.radius then 
+ Grass.clear() 
+ Grass.radius, Grass.offsets, Grass.cursor = radius, diskOffsets(radius), 1 
+ end 
+ local cx, cz = math.floor(center.X / CELL), math.floor(center.Z / CELL) 
+ 
+ Grass.timer += dt 
+ if Grass.timer > 0.4 then 
+ Grass.timer = 0 
+ Grass.cursor = 1 
+ for key, cell in Grass.cells do 
+ if (cell.x - cx) ^ 2 + (cell.z - cz) ^ 2 > (radius + 2) ^ 2 then 
+ Grass.release(key) 
+ end 
+ end 
+ end 
+ 
+ local casts = if isMobile then 10 else 30 
+ while casts > 0 and Grass.cursor <= #Grass.offsets and Grass.count < limit do 
+ local offset = Grass.offsets[Grass.cursor] 
+ Grass.cursor += 1 
+ local x, z = cx + offset.X, cz + offset.Y 
+ local key = cellKey(x, z) 
+ if not Grass.cells[key] then 
+ casts -= 1 
+ local cell = { x = x, z = z, blades = {} } 
+ Grass.cells[key] = cell 
+ local hit = cast(Vector3.new((x + 0.5) * CELL, center.Y + 8, (z + 0.5) * CELL), Vector3.new(0, -30, 0)) 
+ if hit and GrassMaterials[hit.Material] and hit.Normal.Y > 0.85 
+ and not (hit.Instance == terrain and Grass.decorated) then 
+ local color = surfaceColor(hit) 
+ for _ = 1, math.min(3, limit - Grass.count) do 
+ table.insert(cell.blades, Grass.blade(hit, color)) 
+ Grass.count += 1 
+ end 
+ end 
+ end 
+ end 
+ 
+ local wind = Workspace.GlobalWind 
+ local flatWind = Vector3.new(wind.X, 0, wind.Z) 
+ local strength = flatWind.Magnitude 
+ local direction = if strength > 0.1 then flatWind.Unit else Vector3.xAxis 
+ local parts, frames = {}, {} 
+ for _, cell in Grass.cells do 
+ if (cell.x - cx) ^ 2 + (cell.z - cz) ^ 2 <= 100 then 
+ for _, blade in cell.blades do 
+ local scroll = World.time * (0.4 + strength * 0.04) 
+ local gust = math.noise(blade.base.X * 0.08 - direction.X * scroll, blade.base.Z * 0.08 - direction.Z * scroll, 0.5) 
+ local lean = direction * (math.clamp(strength / 30, 0, 0.6) * (0.7 + gust)) 
+ + Vector3.new(math.sin(World.time * 2.1 + blade.seed) * 0.05, 0, math.cos(World.time * 1.7 + blade.seed) * 0.05) 
+ local push = Vector3.zero 
+ if feet then 
+ local away = blade.base - feet 
+ local flat = Vector3.new(away.X, 0, away.Z) 
+ local distance = flat.Magnitude 
+ if distance < 2.4 and distance > 0.05 and math.abs(away.Y) < 2.5 then 
+ push = flat.Unit * ((1 - distance / 2.4) * 1.3) 
+ end 
+ end 
+ blade.bend = blade.bend:Lerp(push, damping(if push.Magnitude > blade.bend.Magnitude then 18 else 3, dt)) 
+ lean += blade.bend 
+ local angle = math.min(lean.Magnitude, 1.35) 
+ local turn = if angle > 0.001 then CFrame.fromAxisAngle(UP:Cross(lean.Unit), angle) else CFrame.identity 
+ table.insert(parts, blade.part) 
+ table.insert(frames, CFrame.new(blade.base) * turn * blade.rotation * CFrame.new(0, blade.height / 2, 0)) 
+ end 
+ end 
+ end 
+ Workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged) 
+end 
+ 
+-- [3] KERIKIL: gravitasi, pantulan, gesekan; tertendang oleh kaki 
+local PEBBLE_CELL = 4 
+local Pebbles = { cells = {}, count = 0, timer = 0 } 
+local StoneMaterials = { 
+ [Enum.Material.Rock] = true, [Enum.Material.Slate] = true, [Enum.Material.Ground] = true, 
+ [Enum.Material.Sand] = true, [Enum.Material.Cobblestone] = true, [Enum.Material.Pebble] = true, 
+ [Enum.Material.Basalt] = true, [Enum.Material.Limestone] = true, [Enum.Material.Asphalt] = true, 
+ [Enum.Material.Mud] = true, 
+} 
+ 
+function Pebbles.clear() 
+ for _, stone in Pebbles.cells do 
+ if stone.part then 
+ stone.part:Destroy() 
+ end 
+ end 
+ table.clear(Pebbles.cells) 
+ Pebbles.count = 0 
+end 
+ 
+function Pebbles.spawn(center, cx, cz, limit) 
+ local casts = 4 
+ for dx = -5, 5 do 
+ for dz = -5, 5 do 
+ if casts == 0 or Pebbles.count >= limit then 
+ return 
+ end 
+ local x, z = cx + dx, cz + dz 
+ local key = cellKey(x, z) 
+ if not Pebbles.cells[key] then 
+ casts -= 1 
+ local stone = { x = x, z = z } 
+ Pebbles.cells[key] = stone 
+ local seeded = Random.new(key) -- batu selalu muncul di tempat yang sama 
+ local point = Vector3.new((x + seeded:NextNumber()) * PEBBLE_CELL, center.Y + 6, (z + seeded:NextNumber()) * PEBBLE_CELL) 
+ local hit = seeded:NextNumber() < 0.5 and cast(point, Vector3.new(0, -24, 0)) 
+ if hit and StoneMaterials[hit.Material] and hit.Normal.Y > 0.8 then 
+ local size = Vector3.new(seeded:NextNumber(0.2, 0.55), seeded:NextNumber(0.14, 0.32), seeded:NextNumber(0.2, 0.55)) 
+ stone.radius = size.Y / 2 
+ stone.part = newPart("Part", { 
+ Name = "GFX_Stone", Size = size, Material = Enum.Material.Slate, CastShadow = true, 
+ Color = surfaceColor(hit):Lerp(rgb(70, 68, 64), seeded:NextNumber(0.2, 0.7)), 
+ CFrame = CFrame.new(hit.Position + Vector3.new(0, stone.radius, 0)) * CFrame.Angles(0, seeded:NextNumber(0, 6.28), 0), 
+ }) 
+ Pebbles.count += 1 
+ end 
+ end 
+ end 
+ end 
+end 
+ 
+function Pebbles.update(dt, center, root, feet) 
+ local limit = if Settings.Pebbles then amount("pebbles") else 0 
+ if limit == 0 then 
+ if next(Pebbles.cells) then 
+ Pebbles.clear() 
+ end 
+ return 
+ end 
+ local cx, cz = math.floor(center.X / PEBBLE_CELL), math.floor(center.Z / PEBBLE_CELL) 
+ Pebbles.timer += dt 
+ if Pebbles.timer > 0.5 then 
+ Pebbles.timer = 0 
+ for key, stone in Pebbles.cells do 
+ if (stone.x - cx) ^ 2 + (stone.z - cz) ^ 2 > 64 then 
+ if stone.part then 
+ stone.part:Destroy() 
+ Pebbles.count -= 1 
+ end 
+ Pebbles.cells[key] = nil 
+ end 
+ end 
+ end 
+ Pebbles.spawn(center, cx, cz, limit) 
+ 
+ local velocity = if root then root.AssemblyLinearVelocity else Vector3.zero 
+ local speed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude 
+ for _, stone in Pebbles.cells do 
+ local part = stone.part 
+ if not part then 
+ continue 
+ end 
+ if feet and speed > 4 and not stone.velocity then 
+ local away = part.Position - feet 
+ if Vector3.new(away.X, 0, away.Z).Magnitude < 1.4 and math.abs(away.Y) < 1.5 then 
+ stone.velocity = velocity * random:NextNumber(0.6, 1.1) 
+ + Vector3.new(random:NextNumber(-4, 4), random:NextNumber(4, 10), random:NextNumber(-4, 4)) 
+ stone.spin = Vector3.new(random:NextNumber(-12, 12), random:NextNumber(-12, 12), random:NextNumber(-12, 12)) 
+ end 
+ end 
+ if stone.velocity then 
+ stone.velocity -= Vector3.new(0, Workspace.Gravity * dt, 0) 
+ local step = stone.velocity * dt 
+ local position = part.Position 
+ local rotation = part.CFrame.Rotation 
+ local hit = step.Magnitude > 0.0001 and cast(position, step + step.Unit * stone.radius) 
+ if hit then 
+ local into = hit.Normal * stone.velocity:Dot(hit.Normal) 
+ stone.velocity = (stone.velocity - into) * 0.65 - into * 0.35 
+ position = hit.Position + hit.Normal * stone.radius 
+ stone.spin *= 0.6 
+ if stone.velocity.Magnitude < 3 then 
+ stone.velocity = nil 
+ end 
+ else 
+ position += step 
+ rotation = CFrame.Angles(stone.spin.X * dt, stone.spin.Y * dt, stone.spin.Z * dt) * rotation 
+ end 
+ part.CFrame = CFrame.new(position) * rotation 
+ if position.Y < center.Y - 100 then 
+ stone.velocity = nil 
+ end 
+ end 
+ end 
+end 
+ 
+-- [4] GENANGAN, RIAK, CIPRATAN 
+local PUDDLE_CELL = 8 
+local SEGMENTS = 14 
+local Puddles = { cells = {}, count = 0, timer = 0, level = 0, visible = {} } 
+local Rings = { list = {}, next = 0, drop = 0, step = 0 } 
+local Splash = {} 
+local PuddleMaterials = { 
+ [Enum.Material.Concrete] = true, [Enum.Material.Asphalt] = true, [Enum.Material.Pavement] = true, 
+ [Enum.Material.Brick] = true, [Enum.Material.Cobblestone] = true, [Enum.Material.Slate] = true, 
+ [Enum.Material.Ground] = true, [Enum.Material.Mud] = true, [Enum.Material.Limestone] = true, 
+} 
+ 
+function Rings.spawn(position, size, duration) 
+ local limit = amount("ripples") 
+ if limit == 0 then 
+ return 
+ end 
+ while #Rings.list < limit do 
+ local ring = { age = 1, duration = 1, parts = {} } 
+ for i = 1, SEGMENTS do 
+ ring.parts[i] = newPart("Part", { 
+ Name = "GFX_Ring", Color = rgb(215, 230, 240), Transparency = 1, Size = Vector3.new(0.07, 0.03, 0.2), 
+ }) 
+ end 
+ table.insert(Rings.list, ring) 
+ end 
+ Rings.next = Rings.next % limit + 1 
+ local ring = Rings.list[Rings.next] 
+ ring.position, ring.size, ring.duration, ring.age = position, size, duration, 0 
+end 
+ 
+function Rings.update(dt) 
+ local parts, frames = {}, {} 
+ for _, ring in Rings.list do 
+ if ring.age < ring.duration then 
+ ring.age += dt 
+ local t = math.min(1, ring.age / ring.duration) 
+ local radius = 0.2 + (ring.size - 0.2) * (1 - (1 - t) ^ 2) 
+ local length = radius * 6.283 / SEGMENTS * 0.92 
+ for i, part in ring.parts do 
+ local angle = i / SEGMENTS * 6.283 
+ part.Size = Vector3.new(0.07, 0.03, length) 
+ part.Transparency = 0
