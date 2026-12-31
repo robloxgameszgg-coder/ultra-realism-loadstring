@@ -1,0 +1,32 @@
+<= 0 then 
+ Meteor.timer = random:NextNumber(Settings.MeteorSeconds[1], Settings.MeteorSeconds[2]) 
+ Meteor.spawn(camera) 
+ end 
+end 
+ 
+local failed, errorLabel = {}, nil 
+local function safely(name, callback, ...) 
+ local ok, message = pcall(callback, ...) 
+ if not ok and not failed[name] then 
+ failed[name] = tostring(message) 
+ warn("[GFX Tambahan] " .. name .. ": " .. failed[name]) 
+ if errorLabel then 
+ errorLabel.Text ..= "\n" .. name .. ": " .. failed[name] 
+ errorLabel.Visible = true 
+ end 
+ end 
+end 
+ 
+-- Extra control buttons removed.
+RunService:BindToRenderStep("GFX_Extra", Enum.RenderPriority.Camera.Value + 4, function(dt) 
+ local camera = Workspace.CurrentCamera 
+ if not camera then 
+ return 
+ end 
+ local step = math.min(dt, 0.1) 
+ safely("Salju", Snow.update, camera) 
+ safely("Tubuh", Body.update, step) 
+ safely("Bintang jatuh", Meteor.update, step, camera) 
+end) 
+ 
+end) -- akhir BAGIAN 4 / 4
