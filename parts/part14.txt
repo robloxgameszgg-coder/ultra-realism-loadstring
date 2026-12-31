@@ -1,0 +1,349 @@
+ 
+ if #Bubbles.list >= (if isMobile then 6 else 12) then 
+ return 
+ end 
+ local part = newPart("Part", { 
+ Name = "GFX_Bubble", Shape = Enum.PartType.Ball, Material = Enum.Material.Neon, Color = rgb(255, 120, 20), 
+ Size = Vector3.one * 0.3, CFrame = CFrame.new(position), 
+ }) 
+ table.insert(Bubbles.list, { 
+ part = part, age = 0, life = random:NextNumber(0.6, 1.3), grow = random:NextNumber(0.6, 1.5), 
+ position = position, embers = embers, 
+ }) 
+end 
+ 
+function Bubbles.update(dt) 
+ for index = #Bubbles.list, 1, -1 do 
+ local bubble = Bubbles.list[index] 
+ bubble.age += dt 
+ local t = bubble.age / bubble.life 
+ if t >= 1 then 
+ if bubble.embers.Parent then 
+ bubble.embers:Emit(3) 
+ end 
+ bubble.part:Destroy() 
+ table.remove(Bubbles.list, index) 
+ else 
+ local size = 0.3 + bubble.grow * t 
+ bubble.part.Size = Vector3.one * size 
+ bubble.part.CFrame = CFrame.new(bubble.position + Vector3.new(0, size * 0.1, 0)) 
+ end 
+ end 
+end 
+ 
+function Nature.animate(record, dt, center) 
+ local position = record.part.Position + record.offset 
+ if (position - record.holder.Position).Magnitude > 0.05 then -- ikuti obor yang bergerak 
+ record.holder.CFrame = CFrame.new(position) * record.holder.CFrame.Rotation 
+ end 
+ record.check -= dt 
+ if record.check <= 0 then 
+ record.check = 1 
+ record.exposed = not cast(position + Vector3.new(0, 1, 0), Vector3.new(0, 80, 0)) 
+ end 
+ local wet = if record.exposed then World.rain else 0 
+ if record.kind == "fire" then 
+ local intensity = 1 - 0.6 * wet 
+ local flicker = math.noise(World.time * 7, record.seed) + math.noise(World.time * 17, record.seed + 9) * 0.5 
+ record.light.Brightness = math.max(0.2, 1.6 * intensity * (1 + 0.45 * flicker)) 
+ record.embers.Rate = 7 * intensity 
+ if record.fire then 
+ record.fire.Size = math.clamp(record.width * 1.8 * intensity, 2, 10) 
+ end 
+ elseif record.kind == "lava" then 
+ record.light.Brightness = 1.4 + 0.6 * math.noise(World.time * 0.8, record.seed) 
+ record.bubble -= dt 
+ if record.bubble <= 0 and (position - center).Magnitude < 90 then 
+ record.bubble = random:NextNumber(0.25, 0.9) 
+ local size = record.holder.Size 
+ local point = record.holder.CFrame:PointToWorldSpace(Vector3.new( 
+ random:NextNumber(-0.45, 0.45) * size.X, -0.5, random:NextNumber(-0.45, 0.45) * size.Z)) 
+ Bubbles.spawn(point, record.embers) 
+ end 
+ end 
+ if record.steam then 
+ record.steam.Rate = if wet > 0.2 then 9 * wet else 0 
+ end 
+end 
+ 
+function Nature.clear() 
+ for _, record in Nature.active do 
+ record.holder:Destroy() 
+ end 
+ table.clear(Nature.active) 
+ for _, bubble in Bubbles.list do 
+ bubble.part:Destroy() 
+ end 
+ table.clear(Bubbles.list) 
+ Nature.timer = 0 
+end 
+ 
+function Nature.update(dt, center) 
+ Nature.timer -= dt 
+ if Nature.timer <= 0 then 
+ Nature.timer = 0.5 
+ local near = {} 
+ for part, kind in Nature.sources do 
+ if not part:IsDescendantOf(Workspace) then 
+ Nature.sources[part] = nil 
+ continue 
+ end 
+ local wanted = if kind == "lava" then Settings.Lava else Settings.Fire 
+ local distance = (part.Position - center).Magnitude - math.max(part.Size.X, part.Size.Z) / 2 
+ if wanted and distance < 160 then 
+ table.insert(near, { part = part, kind = kind, distance = distance }) 
+ end 
+ end 
+ table.sort(near, function(a, b) 
+ return a.distance < b.distance 
+ end) 
+ local keep = {} 
+ for index = 1, math.min(#near, amount("fires")) do 
+ local entry = near[index] 
+ keep[entry.part] = true 
+ if not Nature.active[entry.part] then 
+ Nature.active[entry.part] = Nature.build(entry.part, entry.kind) 
+ end 
+ end 
+ for part, record in Nature.active do 
+ if not keep[part] then 
+ record.holder:Destroy() 
+ Nature.active[part] = nil 
+ end 
+ end 
+ end 
+ for _, record in Nature.active do 
+ Nature.animate(record, dt, center) 
+ end 
+end 
+ 
+local Scanner = { queue = {}, head = 1 } 
+ 
+function Scanner.start() 
+ Scanner.queue = Workspace:GetDescendants() 
+ Workspace.DescendantAdded:Connect(function(instance) 
+ if (instance:IsA("BasePart") or instance:IsA("Fire")) and not instance:IsDescendantOf(folder) then 
+ table.insert(Scanner.queue, instance) 
+ end 
+ end) 
+end 
+ 
+function Scanner.step() 
+ local budget = if isMobile then 80 else 200 
+ while budget > 0 and Scanner.head <= #Scanner.queue do 
+ local instance = Scanner.queue[Scanner.head] 
+ Scanner.queue[Scanner.head] = false 
+ Scanner.head += 1 
+ budget -= 1 
+ if instance and instance.Parent and not (camera and instance:IsDescendantOf(camera)) then 
+ local kind, part = classify(instance) 
+ if kind and not Nature.sources[part] then 
+ Nature.sources[part] = kind 
+ end 
+ end 
+ end 
+ if Scanner.head > #Scanner.queue then 
+ table.clear(Scanner.queue) 
+ Scanner.head = 1 
+ end 
+end 
+ 
+-- [6] KABUT PAGI, PELANGI, PETIR, ADAPTASI MATA 
+local Mist = { list = {}, timer = 0 } 
+ 
+function Mist.clear() 
+ for _, patch in Mist.list do 
+ patch:Destroy() 
+ end 
+ table.clear(Mist.list) 
+end 
+ 
+function Mist.update(dt, center) 
+ Mist.timer -= dt 
+ if Mist.timer > 0 then 
+ return 
+ end 
+ Mist.timer = 0.5 
+ local dawn = World.hour > 4.5 and World.hour < 7.8 
+ local damp = World.wetness > 0.35 and World.rain < 0.2 
+ local wanted = Settings.Mist and (dawn or damp) and World.enclosure < 0.4 and not World.underwater 
+ local count = if wanted then amount("mist") else 0 
+ for index = #Mist.list, 1, -1 do 
+ local patch = Mist.list[index] 
+ if index > count or (patch.Position - center).Magnitude > 110 then 
+ local source = patch:FindFirstChildOfClass("ParticleEmitter") 
+ if source then 
+ source.Enabled = false 
+ end 
+ task.delay(14, patch.Destroy, patch) -- biarkan partikel memudar dulu 
+ table.remove(Mist.list, index) 
+ end 
+ end 
+ if #Mist.list >= count then 
+ return 
+ end 
+ local angle = random:NextNumber(0, 6.28) 
+ local point = center + Vector3.new(math.cos(angle), 0, math.sin(angle)) * random:NextNumber(15, 80) 
+ local hit = cast(point + Vector3.new(0, 40, 0), Vector3.new(0, -120, 0)) 
+ if not hit then 
+ return 
+ end 
+ local patch = newPart("Part", { 
+ Name = "GFX_Mist", Transparency = 1, Size = Vector3.new(26, 0.5, 26), 
+ CFrame = CFrame.new(hit.Position + Vector3.new(0, 1.5, 0)), 
+ }) 
+ emitter(patch, { 
+ Texture = Settings.SmokeTexture, Rate = 0.8, Lifetime = NumberRange.new(9, 14), Speed = NumberRange.new(0.2, 0.8), 
+ SpreadAngle = Vector2.new(180, 180), Drag = 0.2, WindAffectsDrag = true, 
+ Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-3, 3), Size = NumberSequence.new(8, 10), 
+ Transparency = fade(0.88), Color = ColorSequence.new(rgb(220, 228, 235)), 
+ }) 
+ table.insert(Mist.list, patch) 
+end 
+ 
+-- Pelangi primer: merah di luar (42,3 derajat), ungu di dalam (40,5 derajat) 
+local Bow = { 
+ { rgb(255, 40, 40), 42.3 }, { rgb(255, 130, 20), 42.0 }, { rgb(255, 225, 40), 41.7 }, { rgb(60, 220, 80), 41.4 }, 
+ { rgb(40, 150, 255), 41.1 }, { rgb(70, 70, 230), 40.8 }, { rgb(140, 60, 220), 40.5 }, 
+} 
+local Rainbow = { beams = {}, alpha = 0 } 
+ 
+function Rainbow.clear() 
+ if Rainbow.holder then 
+ Rainbow.holder:Destroy() 
+ Rainbow.holder = nil 
+ end 
+ table.clear(Rainbow.beams) 
+end 
+ 
+function Rainbow.build() 
+ Rainbow.clear() 
+ local holder = newPart("Part", { Name = "GFX_Rainbow", Transparency = 1, Size = Vector3.one }) 
+ Rainbow.holder = holder 
+ for _, band in Bow do 
+ for half = 1, 2 do 
+ local first, last = make("Attachment", {}, holder), make("Attachment", {}, holder) 
+ local beam = make("Beam", { 
+ Attachment0 = first, Attachment1 = last, Color = ColorSequence.new(band[1]), FaceCamera = true, 
+ Segments = 30, LightEmission = 0.7, LightInfluence = 0, Transparency = NumberSequence.new(1), 
+ }, holder) 
+ table.insert(Rainbow.beams, { beam = beam, first = first, last = last, radius = math.rad(band[2]), half = half }) 
+ end 
+ end 
+end 
+ 
+function Rainbow.update(dt) 
+ local sun = Lighting:GetSunDirection() 
+ local elevation = math.asin(math.clamp(sun.Y, -1, 1)) 
+ local wanted = Settings.Rainbow and World.rank >= 2 and elevation > math.rad(2) and elevation < math.rad(38) 
+ and World.wetness > 0.2 and World.rain < 0.45 and World.enclosure < 0.5 and not World.underwater 
+ and World.hour > 5 and World.hour < 19 
+ Rainbow.alpha += ((if wanted then 1 else 0) - Rainbow.alpha) * damping(0.4, dt) 
+ if Rainbow.alpha < 0.02 or elevation >= math.rad(40) or elevation <= 0 then 
+ if Rainbow.holder then 
+ Rainbow.clear() 
+ end 
+ return 
+ end 
+ if not Rainbow.holder or Rainbow.holder.Parent ~= folder then 
+ Rainbow.build() 
+ end 
+ local anti = -sun -- pusat busur berada di arah lawan matahari 
+ local side = anti:Cross(UP).Unit 
+ local upper = side:Cross(anti).Unit 
+ local distance = 900 
+ local origin = camera.CFrame.Position 
+ Rainbow.holder.CFrame = CFrame.new(origin) 
+ for _, piece in Rainbow.beams do 
+ local cut = math.tan(elevation) / math.tan(piece.radius) 
+ if cut >= 0.98 then 
+ piece.beam.Enabled = false 
+ continue 
+ end 
+ local start = math.asin(math.clamp(cut - 0.04, -1, 1)) 
+ local from = if piece.half == 1 then start else math.pi / 2 
+ local to = if piece.half == 1 then math.pi / 2 else math.pi - start 
+ local ringRadius = distance * math.sin(piece.radius) 
+ local middle = origin + anti * (distance * math.cos(piece.radius)) 
+ local a = middle + (side * math.cos(from) + upper * math.sin(from)) * ringRadius 
+ local b = middle + (side * math.cos(to) + upper * math.sin(to)) * ringRadius 
+ piece.first.WorldCFrame = CFrame.fromMatrix(a, upper * math.cos(from) - side * math.sin(from), anti) 
+ piece.last.WorldCFrame = CFrame.fromMatrix(b, upper * math.cos(to) - side * math.sin(to), anti) 
+ local curve = 4 / 3 * math.tan((to - from) / 4) * ringRadius 
+ piece.beam.CurveSize0, piece.beam.CurveSize1 = curve, curve 
+ piece.beam.Width0, piece.beam.Width1 = distance * 0.006, distance * 0.006 
+ piece.beam.Transparency = NumberSequence.new(1 - 0.28 * Rainbow.alpha) 
+ piece.beam.Enabled = true 
+ end 
+end 
+ 
+local Lightning = { flashed = false } 
+ 
+function Lightning.strike() 
+ local distance = math.clamp(Lighting:GetAttribute("GFX_BoltDistance") or random:NextNumber(800, 2500), 500, 3200) 
+ local look = camera.CFrame.LookVector 
+ local yaw = math.atan2(look.X, look.Z) + random:NextNumber(-0.9, 0.9) 
+ local base = camera.CFrame.Position + Vector3.new(math.sin(yaw), 0, math.cos(yaw)) * distance 
+ local hit = cast(base + Vector3.new(0, 500, 0), Vector3.new(0, -1500, 0)) 
+ local ground = if hit then hit.Position else base - Vector3.new(0, 20, 0) 
+ local top = ground + Vector3.new(random:NextNumber(-80, 80), random:NextNumber(350, 600), random:NextNumber(-80, 80)) 
+ local width = math.clamp(distance / 300, 2, 9) 
+ local bolt = make("Model", { Name = "GFX_Bolt" }, folder) 
+ 
+ local function segment(a, b, thickness) 
+ newPart("Part", { 
+ Material = Enum.Material.Neon, Color = rgb(215, 225, 255), 
+ Size = Vector3.new(thickness, thickness, (b - a).Magnitude), CFrame = CFrame.lookAt((a + b) / 2, b), 
+ }, bolt) 
+ end 
+ 
+ local previous = top 
+ for i = 1, 14 do 
+ local target = top:Lerp(ground, i / 14) 
+ if i < 14 then 
+ target += Vector3.new(random:NextNumber(-28, 28), random:NextNumber(-8, 8), random:NextNumber(-28, 28)) 
+ end 
+ segment(previous, target, width * (1 - i / 14 * 0.4)) 
+ if i == 5 or i == 9 then 
+ local branch = target 
+ for _ = 1, 5 do 
+ local tip = branch + Vector3.new(random:NextNumber(-35, 35), -random:NextNumber(15, 35), random:NextNumber(-35, 35)) 
+ segment(branch, tip, width * 0.35) 
+ branch = tip 
+ end 
+ end 
+ previous = target 
+ end 
+ 
+ task.spawn(function() 
+ for i = 1, 6 do 
+ task.wait(0.05) 
+ if not bolt.Parent then 
+ return 
+ end 
+ for _, part in bolt:GetChildren() do 
+ part.Transparency = if i % 2 == 0 then 0 else 0.7 
+ end 
+ end 
+ bolt:Destroy() 
+ end) 
+end 
+ 
+function Lightning.update() 
+ if World.flash and not Lightning.flashed and Settings.Lightning and World.rank >= 2 and World.enclosure < 0.7 then 
+ Lightning.strike() 
+ end 
+ Lightning.flashed = World.flash 
+end 
+ 
+local Eye = { dazzle = 0, adapt = 0, inside = false, clear = false, timer = 0 } 
+ 
+function Eye.clearEffect() 
+ if Eye.effect then 
+ Eye.effect:Destroy() 
+ Eye.effect = nil 
+ end 
+end 
+ 
+function Eye.update(dt) 
+ if not Settings.EyeAdaptatio
