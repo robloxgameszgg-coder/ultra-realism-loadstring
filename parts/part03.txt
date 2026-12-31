@@ -1,0 +1,432 @@
+b(118, 112, 100), 
+ targetBounce = rgb(118, 112, 100), 
+ material = Enum.Material.Plastic, 
+ timer = 1, 
+ directions = {}, 
+ params = RaycastParams.new(), 
+} 
+Probe.params.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+local function sampleDirections(count) 
+ local list = Probe.directions[count] 
+ if not list then 
+ list = { Vector3.new(0, 1, 0) } 
+ for i = 1, count - 1 do 
+ local yaw = i * 2.39996 
+ local pitch = math.rad(if i % 2 == 0 then 30 else 62) 
+ table.insert(list, Vector3.new( 
+ math.cos(pitch) * math.cos(yaw), 
+ math.sin(pitch), 
+ math.cos(pitch) * math.sin(yaw) 
+ )) 
+ end 
+ Probe.directions[count] = list 
+ end 
+ return list 
+end 
+ 
+function Probe.sample(preset, origin) 
+ Probe.params.FilterDescendantsInstances = Util.ignoreList() 
+ 
+ local hits, total = 0, 0 
+ for index, direction in sampleDirections(preset.ProbeRays) do 
+ local weight = if index == 1 then 3 else 1 
+ total += weight 
+ local result = Workspace:Raycast(origin, direction * 70, Probe.params) 
+ if result and result.Instance.Transparency < 0.6 then 
+ hits += weight 
+ end 
+ end 
+ Probe.targetEnclosure = math.clamp((hits / total - 0.3) / 0.55, 0, 1) 
+ 
+ local ground = Workspace:Raycast(origin, Vector3.new(0, -30, 0), Probe.params) 
+ if ground then 
+ Probe.material = ground.Material 
+ if not ground.Instance:IsA("Terrain") then 
+ Probe.targetBounce = ground.Instance.Color 
+ elseif ground.Material == Enum.Material.Water then 
+ Probe.targetBounce = terrain.WaterColor 
+ else 
+ local ok, color = pcall(terrain.GetMaterialColor, terrain, ground.Material) 
+ if ok then 
+ Probe.targetBounce = color 
+ end 
+ end 
+ end 
+end 
+ 
+function Probe.update(dt, preset, origin) 
+ Probe.timer += dt 
+ if Probe.timer >= 1 / preset.ProbeHz then 
+ Probe.timer = 0 
+ Probe.sample(preset, origin) 
+ end 
+ local alpha = Util.damping(2.2, dt) 
+ Probe.enclosure += (Probe.targetEnclosure - Probe.enclosure) * alpha 
+ Probe.bounce = Probe.bounce:Lerp(Probe.targetBounce, alpha) 
+end 
+ 
+-- [8b] GLOW: bayangan dari lampu, dan cahaya nyata dari objek Neon 
+local Glow = { lights = {}, neons = {}, hosts = {}, lamps = {}, timer = 1, lastPreset = nil } 
+ 
+local function lightPosition(light) 
+ local holder = light.Parent 
+ if holder and holder:IsA("Attachment") then 
+ return holder.WorldPosition 
+ end 
+ if holder and holder:IsA("BasePart") then 
+ return holder.Position 
+ end 
+ return nil 
+end 
+ 
+-- Pilih sumber cahaya terdekat saja agar performa tetap terjaga 
+local function nearest(candidates, positionOf, origin, radius, limit) 
+ local list = {} 
+ for item in candidates do 
+ local position = positionOf(item) 
+ if position then 
+ local distance = (position - origin).Magnitude 
+ if distance <= radius then 
+ table.insert(list, { item = item, distance = distance }) 
+ end 
+ end 
+ end 
+ table.sort(list, function(a, b) 
+ return a.distance < b.distance 
+ end) 
+ local chosen = {} 
+ for index = 1, math.min(limit, #list) do 
+ chosen[list[index].item] = true 
+ end 
+ return chosen 
+end 
+ 
+function Glow.addLight(light) 
+ if Settings.Lights.Enabled and not light:GetAttribute("GFX_Lamp") then 
+ Glow.lights[light] = true 
+ end 
+end 
+ 
+function Glow.addNeon(part) 
+ if not Settings.Lights.Enabled or part.Material ~= Enum.Material.Neon then 
+ return 
+ end 
+ if part:GetAttribute(Settings.Surfaces.IgnoreAttribute) then 
+ return 
+ end 
+ local model = part:FindFirstAncestorOfClass("Model") 
+ if model and model:FindFirstChildOfClass("Humanoid") then 
+ return 
+ end 
+ Glow.neons[part] = true 
+end 
+ 
+function Glow.releaseLight(light) 
+ State.restore(light) 
+ local host = Glow.hosts[light] 
+ if host then 
+ State.restore(host) 
+ Glow.hosts[light] = nil 
+ end 
+end 
+ 
+function Glow.releaseNeon(part) 
+ local lamp = Glow.lamps[part] 
+ if lamp then 
+ Glow.lamps[part] = nil 
+ task.defer(lamp.Destroy, lamp) 
+ State.restore(part) 
+ end 
+end 
+ 
+function Glow.remove(instance) 
+ if Glow.lights[instance] then 
+ Glow.releaseLight(instance) 
+ Glow.lights[instance] = nil 
+ end 
+ if Glow.neons[instance] then 
+ Glow.releaseNeon(instance) 
+ Glow.neons[instance] = nil 
+ end 
+end 
+ 
+function Glow.clear() 
+ for part in Glow.lamps do 
+ Glow.releaseNeon(part) 
+ end 
+ for light in Glow.lights do 
+ if State.originals[light] then 
+ Glow.releaseLight(light) 
+ end 
+ end 
+ Glow.lastPreset = nil 
+end 
+ 
+function Glow.update(dt, preset, origin) 
+ Glow.timer += dt 
+ if Glow.timer < 0.5 and preset == Glow.lastPreset then 
+ return 
+ end 
+ Glow.timer, Glow.lastPreset = 0, preset 
+ local config = Settings.Lights 
+ 
+ local chosen = nearest(Glow.lights, function(light) 
+ return light.Enabled and lightPosition(light) or nil 
+ end, origin, config.Radius, preset.ShadowLights) 
+ 
+ for light in Glow.lights do 
+ if chosen[light] then 
+ State.set(light, "Shadows", true) 
+ local host = light.Parent 
+ if host and host:IsA("Attachment") then 
+ host = host.Parent 
+ end 
+ if host and host:IsA("BasePart") and host.Size.Magnitude <= 8 then 
+ State.set(host, "CastShadow", false) 
+ Glow.hosts[light] = host 
+ end 
+ elseif State.originals[light] then 
+ Glow.releaseLight(light) 
+ end 
+ end 
+ 
+ local glowing = nearest(Glow.neons, function(part) 
+ if part.Transparency >= 0.9 then 
+ return nil 
+ end 
+ local other = part:FindFirstChildWhichIsA("Light", true) 
+ if other and other ~= Glow.lamps[part] then 
+ return nil 
+ end 
+ return part.Position 
+ end, origin, config.Radius, preset.NeonLights) 
+ 
+ for part in Glow.lamps do 
+ if not glowing[part] then 
+ Glow.releaseNeon(part) 
+ end 
+ end 
+ 
+ local hour = Lighting.ClockTime 
+ local daylight = math.clamp(math.min(hour - 5.5, 18.5 - hour), 0, 1) 
+ local brightness = Util.mix(config.NightBrightness, config.DayBrightness, daylight) 
+ 
+ for part in glowing do 
+ local lamp = Glow.lamps[part] 
+ if not lamp or lamp.Parent ~= part then 
+ lamp = Instance.new("PointLight") 
+ lamp.Name = "GFX_NeonLight" 
+ lamp:SetAttribute("GFX_Lamp", true) 
+ lamp.Shadows = true 
+ lamp.Parent = part 
+ Glow.lamps[part] = lamp 
+ end 
+ lamp.Color = part.Color 
+ lamp.Range = math.clamp(part.Size.Magnitude * 2.5, 8, 30) 
+ lamp.Brightness = brightness 
+ State.set(part, "CastShadow", false) 
+ end 
+end 
+ 
+-- [8c] SHADOWS: semua objek terlihat ikut membentuk bayangan 
+local Shadows = { parts = {}, active = false } 
+ 
+function Shadows.consider(part) 
+ if part.CastShadow or part.Transparency >= 0.5 or part:IsA("Terrain") then 
+ return 
+ end 
+ local material = part.Material 
+ if material == Enum.Material.Neon or material == Enum.Material.ForceField or material == Enum.Material.Glass then 
+ return 
+ end 
+ local size = part.Size 
+ if math.max(size.X, size.Y, size.Z) > Settings.Shadows.MaxSize then 
+ return 
+ end 
+ if part:GetAttribute(Settings.Surfaces.IgnoreAttribute) or part:FindFirstChildWhichIsA("Light", true) then 
+ return 
+ end 
+ Shadows.parts[part] = true 
+ if Shadows.active then 
+ State.set(part, "CastShadow", true) 
+ end 
+end 
+ 
+function Shadows.remove(part) 
+ if Shadows.parts[part] then 
+ State.restore(part) 
+ Shadows.parts[part] = nil 
+ end 
+end 
+ 
+function Shadows.setActive(active) 
+ if Shadows.active == active then 
+ return 
+ end 
+ Shadows.active = active 
+ for part in Shadows.parts do 
+ if active then 
+ State.set(part, "CastShadow", true) 
+ else 
+ State.restore(part) 
+ end 
+ end 
+end 
+ 
+-- [9] SURFACES: logam, kaca, lantai basah, dan partikel 
+local Surfaces = { 
+ records = {}, emitters = {}, floors = {}, queue = {}, 
+ head = 1, count = 0, wet = 0, cursor = nil, 
+ active = false, started = false, 
+} 
+ 
+local MetalReflectance = { 
+ [Enum.Material.Metal] = 0.12, 
+ [Enum.Material.DiamondPlate] = 0.1, 
+ [Enum.Material.Foil] = 0.3, 
+ [Enum.Material.CorrodedMetal] = 0.02, 
+} 
+ 
+local Wettable = {} 
+for _, material in { 
+ Enum.Material.Concrete, Enum.Material.Asphalt, Enum.Material.Pavement, 
+ Enum.Material.Brick, Enum.Material.Cobblestone, Enum.Material.Slate, 
+ Enum.Material.Granite, Enum.Material.Marble, Enum.Material.Basalt, 
+ Enum.Material.Limestone, Enum.Material.Plastic, Enum.Material.SmoothPlastic, 
+ Enum.Material.Wood, Enum.Material.WoodPlanks, Enum.Material.CeramicTiles, 
+} do 
+ Wettable[material] = true 
+end 
+ 
+-- Material berpori menyerap air: saat basah menggelap, tidak mengilap 
+local Porous = { 
+ [Enum.Material.Grass] = true, [Enum.Material.LeafyGrass] = true, [Enum.Material.Sand] = true, 
+ [Enum.Material.Ground] = true, [Enum.Material.Fabric] = true, 
+} 
+ 
+local skyParams = RaycastParams.new() 
+skyParams.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+local Polished = { 
+ [Enum.Material.Marble] = true, 
+ [Enum.Material.CeramicTiles] = true, 
+ [Enum.Material.Granite] = true, 
+} 
+ 
+local function isFloorShaped(part) 
+ local size = part.Size 
+ return part.CFrame.UpVector.Y >= 0.95 and size.X * size.Z >= 24 and math.min(size.X, size.Z) >= 4 
+end 
+ 
+local function isOutdoor(part) 
+ local size = part.Size 
+ local ignore = Util.ignoreList() 
+ table.insert(ignore, part) 
+ skyParams.FilterDescendantsInstances = ignore 
+ local top = part.Position + Vector3.new(0, size.Y / 2 + 0.2, 0) 
+ return Workspace:Raycast(top, Vector3.new(0, 250, 0), skyParams) == nil 
+end 
+ 
+function Surfaces.classify(part) 
+ local config = Settings.Surfaces 
+ if part:IsA("Terrain") or part.Transparency >= 0.98 then 
+ return nil 
+ end 
+ if part:GetAttribute(config.IgnoreAttribute) then 
+ return nil 
+ end 
+ local model = part:FindFirstAncestorOfClass("Model") 
+ if model and model:FindFirstChildOfClass("Humanoid") then 
+ return nil 
+ end 
+ if CollectionService:HasTag(part, config.WetTag) then 
+ return "wet" 
+ end 
+ if part:IsA("MeshPart") and part:FindFirstChildOfClass("SurfaceAppearance") then 
+ return nil 
+ end 
+ local material = part.Material 
+ if MetalReflectance[material] then 
+ return "metal" 
+ end 
+ if material == Enum.Material.Glass then 
+ return if part.Transparency > 0.05 then "glass" else nil 
+ end 
+ if not part.Anchored or not isFloorShaped(part) then 
+ return nil 
+ end 
+ if config.WetFloorsInRain and Wettable[material] and isOutdoor(part) then 
+ return "floor" 
+ end 
+ return if Polished[material] then "polish" else nil 
+end 
+ 
+local function colorChanged(a, b) 
+ return math.abs(a.R - b.R) > 0.012 or math.abs(a.G - b.G) > 0.012 or math.abs(a.B - b.B) > 0.012 
+end 
+ 
+function Surfaces.apply(part, record) 
+ if math.abs(part.Reflectance - record.lastReflectance) > 0.02 then 
+ record.reflectance = part.Reflectance 
+ end 
+ local tintsColor = record.kind == "wet" or record.kind == "floor" 
+ if tintsColor and colorChanged(part.Color, record.lastColor) then 
+ record.color = part.Color 
+ end 
+ 
+ local reflectance, color = record.reflectance, record.color 
+ if Surfaces.active then 
+ if record.kind == "metal" then 
+ reflectance = math.max(reflectance, MetalReflectance[record.material]) 
+ elseif record.kind == "glass" then 
+ reflectance = math.max(reflectance, 0.1) 
+ elseif record.kind == "wet" then 
+ reflectance = math.max(reflectance, 0.28) 
+ color = color:Lerp(BLACK, 0.24) 
+ elseif record.kind == "polish" then 
+ reflectance = math.max(reflectance, 0.1) 
+ else 
+ if Polished[record.material] then 
+ reflectance = math.max(reflectance, 0.1) 
+ end 
+ if not Porous[part.Material] then 
+ reflectance += (math.max(reflectance, 0.22) - reflectance) * Surfaces.wet 
+ end 
+ color = color:Lerp(BLACK, 0.22 * Surfaces.wet) 
+ end 
+ end 
+ 
+ part.Reflectance = reflectance 
+ record.lastReflectance = reflectance 
+ if tintsColor then 
+ part.Color = color 
+ record.lastColor = color 
+ end 
+end 
+ 
+function Surfaces.add(instance) 
+ local camera = Workspace.CurrentCamera 
+ if not instance:IsDescendantOf(Workspace) or (camera and instance:IsDescendantOf(camera)) then 
+ return 
+ end 
+ if instance:IsA("Light") then 
+ Glow.addLight(instance) 
+ return 
+ end 
+ if instance:IsA("ParticleEmitter") then 
+ if instance.LightEmission < 0.2 then 
+ Surfaces.emitters[instance] = true 
+ if Surfaces.active then 
+ State.set(instance, "LightInfluence", 1) 
+ end 
+ end 
+ return 
+ end 
+ Glow.addNeon(instance) 
+ Shadows.consider(instance) 
+ if Surfaces.records[instance] or Surfaces.count >= Settings.Surfaces.MaxParts then 
+ return 
+ end 
+ local kind = Surfaces.classify(instance) 
+ if not kind th
