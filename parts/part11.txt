@@ -1,0 +1,380 @@
+ 0) 
+ 
+ local moving = humanoid.MoveDirection.Magnitude > 0.1 
+ if moving and not Movement.moving then 
+ Movement.ramp = 0 
+ end 
+ Movement.moving = moving 
+ Movement.ramp = math.min(Movement.ramp + dt / 0.35, 1) 
+ 
+ local speed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude 
+ local drain = if speed > 12 then -dt / 45 else dt / 12 
+ Movement.stamina = math.clamp(Movement.stamina + drain, 0, 1) 
+ Lighting:SetAttribute("GFX_Stamina", Movement.stamina) 
+ 
+ local factor = 0.6 + 0.4 * Movement.ramp -- momentum saat mulai bergerak 
+ factor *= 1 - 0.45 * Movement.landing -- lutut menahan benturan 
+ if Movement.stamina < 0.3 then 
+ factor *= 0.82 + 0.6 * Movement.stamina -- napas habis 
+ end 
+ local below = cast(root.Position, Vector3.new(0, -6, 0)) 
+ if below and below.Material == Enum.Material.Water then 
+ factor *= 0.65 
+ else 
+ factor *= SurfaceDrag[humanoid.FloorMaterial] or 1 
+ end 
+ if moving and grounded and below then 
+ local uphill = -below.Normal:Dot(humanoid.MoveDirection) 
+ factor *= 1 - math.clamp(uphill, 0, 0.7) * 0.4 
+ end 
+ 
+ local target = Movement.base * math.clamp(factor, 0.45, 1) 
+ Movement.last = target 
+ humanoid.WalkSpeed = target 
+end 
+ 
+-- [11] LENSA BASAH: tetesan hujan di layar saat first person 
+local Lens = { gui = nil, drops = {}, timer = 0 } 
+ 
+function Lens.clear() 
+ if Lens.gui then 
+ Lens.gui:Destroy() 
+ Lens.gui = nil 
+ end 
+ table.clear(Lens.drops) 
+end 
+ 
+function Lens.update(dt, camera) 
+ local head = player.Character and player.Character:FindFirstChild("Head") 
+ local firstPerson = head ~= nil and (camera.CFrame.Position - head.Position).Magnitude < 2.5 
+ local look = camera.CFrame.LookVector.Y 
+ local raining = Settings.Lens and firstPerson and World.rain > 0.3 and World.enclosure < 0.3 
+ and not World.underwater and look > -0.35 
+ Lens.timer += dt 
+ local interval = (if look > 0.2 then 0.08 else 0.3) / math.max(World.rain, 0.3) 
+ if raining and Lens.timer > interval and #Lens.drops < (if isMobile then 14 else 28) then 
+ Lens.timer = 0 
+ local playerGui = player:FindFirstChildOfClass("PlayerGui") 
+ if not playerGui then 
+ return 
+ end 
+ if not Lens.gui or Lens.gui.Parent ~= playerGui then 
+ Lens.clear() 
+ Lens.gui = make("ScreenGui", { 
+ Name = "GFX_Lens", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 5, 
+ }, playerGui) 
+ end 
+ local size = math.random(6, 18) 
+ local frame = make("Frame", { 
+ Size = UDim2.fromOffset(size, math.floor(size * 1.25)), 
+ Position = UDim2.fromScale(math.random(), math.random() * 0.9), 
+ BackgroundColor3 = rgb(215, 232, 250), BackgroundTransparency = 0.85, BorderSizePixel = 0, 
+ }, Lens.gui) 
+ make("UICorner", { CornerRadius = UDim.new(1, 0) }, frame) 
+ local stroke = make("UIStroke", { Color = rgb(255, 255, 255), Transparency = 0.7 }, frame) 
+ table.insert(Lens.drops, { 
+ frame = frame, stroke = stroke, age = 0, 
+ life = 1.5 + math.random() * 2, slide = math.random() * 0.05, 
+ }) 
+ end 
+ for index = #Lens.drops, 1, -1 do 
+ local drop = Lens.drops[index] 
+ drop.age += dt 
+ local fade = math.clamp(drop.age / drop.life, 0, 1) 
+ if fade >= 1 then 
+ drop.frame:Destroy() 
+ table.remove(Lens.drops, index) 
+ else 
+ if drop.age > drop.life * 0.35 then 
+ drop.frame.Position += UDim2.fromScale(0, drop.slide * dt) 
+ end 
+ drop.frame.BackgroundTransparency = 0.85 + 0.15 * fade 
+ drop.stroke.Transparency = 0.7 + 0.3 * fade 
+ end 
+ end 
+end 
+ 
+-- [12] PEMINDAI: baca isi Workspace sedikit demi sedikit agar tidak macet 
+local Scanner = { queue = {}, head = 1 } 
+ 
+function Scanner.rescan() 
+ Scanner.queue = Workspace:GetDescendants() 
+ Scanner.head = 1 
+end 
+ 
+function Scanner.start() 
+ Scanner.rescan() 
+ Workspace.DescendantAdded:Connect(function(instance) 
+ table.insert(Scanner.queue, instance) 
+ end) 
+ Workspace.DescendantRemoving:Connect(function(instance) 
+ if Materials.touched[instance] then 
+ task.defer(function() 
+ if not instance:IsDescendantOf(Workspace) then 
+ Materials.forget(instance) 
+ end 
+ end) 
+ end 
+ end) 
+end 
+ 
+function Scanner.step() 
+ local budget = if isMobile then 60 else 200 
+ local camera = Workspace.CurrentCamera 
+ while budget > 0 and Scanner.head <= #Scanner.queue do 
+ local instance = Scanner.queue[Scanner.head] 
+ Scanner.queue[Scanner.head] = false 
+ Scanner.head += 1 
+ budget -= 1 
+ if instance and instance.Parent and not (camera and instance:IsDescendantOf(camera)) then 
+ Foliage.consider(instance) 
+ Flicker.consider(instance) 
+ Occlusion.consider(instance) 
+ Materials.consider(instance) 
+ end 
+ end 
+ if Scanner.head > #Scanner.queue then 
+ table.clear(Scanner.queue) 
+ Scanner.head = 1 
+ end 
+end 
+ 
+-- [13] PANEL: tombol ditambahkan ke panel GFX milik BAGIAN 1 
+local failed = {} 
+local errorLabel = nil 
+ 
+local function showError(name, message) 
+ if errorLabel then 
+ errorLabel.Visible = true 
+ errorLabel.Text ..= "\n" .. name .. " " .. (string.match(message, ":(%d+:.+)$") or message) 
+ end 
+end 
+ 
+local function safely(name, callback, ...) 
+ local ok, message = pcall(callback, ...) 
+ if not ok and not failed[name] then 
+ failed[name] = tostring(message) -- laporkan sekali saja 
+ warn("[GFX Dunia] " .. name .. ": " .. failed[name]) 
+ showError(name, failed[name]) 
+ end 
+end 
+ 
+local TorchNext = { Auto = "On", On = "Off", Off = "Auto" } 
+local TorchLabels = { Auto = "OTOMATIS", On = "NYALA", Off = "MATI" } 
+ 
+-- World control panel removed.
+-- [14] LOOP UTAMA 
+local function readWorld(dt) 
+ World.time += dt 
+ World.enabled = Settings.Enabled and Lighting:GetAttribute("GFX_Enabled") ~= false 
+ World.rank = Ranks[Lighting:GetAttribute("GFX_Preset") or ""] or 5 
+ World.rain = Lighting:GetAttribute("GFX_Rain") or 0 
+ World.enclosure = Lighting:GetAttribute("GFX_Enclosure") or 0 
+ World.underwater = Lighting:GetAttribute("GFX_Underwater") == true 
+ World.flash = Lighting:GetAttribute("GFX_Flash") == true 
+ World.hour = Lighting.ClockTime 
+end 
+ 
+local function disableAll() 
+ Materials.active = false 
+ Materials.restoreAll() 
+ Shafts.clear() 
+ Torch.clear() 
+ Flicker.stop() 
+ Occlusion.stop() 
+ Footfall.clear() 
+ Ambience.stop() 
+ Birds.clear() 
+ Butterflies.clear() 
+ Leaves.clear() 
+ Foliage.stop() 
+ Wet.clear() 
+ Movement.release() 
+ Lens.clear() 
+end 
+ 
+UserInputService.InputBegan:Connect(function(input, processed) 
+ if not processed and input.KeyCode == Settings.Torch.Key then 
+ Settings.Torch.Mode = if Settings.Torch.Mode == "On" then "Off" else "On" 
+ end 
+end) 
+ 
+local running = true 
+safely("World", readWorld, 0) 
+Materials.active = Settings.Materials.Enabled and World.rank >= 2 
+safely("Scan", Scanner.start) 
+ 
+RunService:BindToRenderStep("GFX_World", Enum.RenderPriority.Camera.Value + 2, function(dt) 
+ local camera = Workspace.CurrentCamera 
+ if not camera then 
+ return 
+ end 
+ safely("World", readWorld, dt) 
+ if not World.enabled then 
+ if running then 
+ running = false 
+ safely("Stop", disableAll) 
+ end 
+ return 
+ end 
+ running = true 
+ 
+ local wantMaterials = Settings.Materials.Enabled and World.rank >= 2 
+ if wantMaterials ~= Materials.active then 
+ Materials.active = wantMaterials 
+ if wantMaterials then 
+ safely("Rescan", Scanner.rescan) 
+ else 
+ safely("Materials", Materials.restoreAll) 
+ end 
+ end 
+ 
+ safely("Scanner", Scanner.step) 
+ safely("Shafts", Shafts.update, dt, camera) 
+ safely("Torch", Torch.update, dt, camera) 
+ safely("Flicker", Flicker.update, dt) 
+ safely("Occlusion", Occlusion.update, dt, camera) 
+ safely("Footfall", Footfall.update) 
+ safely("Ambience", Ambience.update, dt) 
+ safely("Birds", Birds.update, dt, camera) 
+ safely("Butterflies", Butterflies.update, dt, camera) 
+ safely("Foliage", Foliage.update, dt, camera) 
+ safely("Leaves", Leaves.update, dt, camera) 
+ safely("Wet", Wet.update, dt, camera) 
+ safely("Movement", Movement.update, dt) 
+ safely("Lens", Lens.update, dt, camera) 
+end) 
+ 
+print("[GFX Dunia] add-on aktif") 
+end) -- akhir BAGIAN 2 / 4 : DUNIA NYATA 
+ 
+-- ==================== BAGIAN 3 / 4 : ELEMEN ALAM ==================== 
+task.spawn(function() 
+local Settings = { 
+ Enabled = true, 
+ Fire = true, -- api, bara, asap, cerobong 
+ Lava = true, 
+ Grass = true, -- rumput 3D + dekorasi rumput Terrain 
+ Pebbles = true, 
+ Puddles = true, -- genangan, riak, cipratan 
+ Mist = true, 
+ Rainbow = true, 
+ Lightning = true, 
+ EyeAdaptation = true, 
+ ModernGui = true, 
+ IgnoreAttribute = "NoGraphicsFX", 
+ SmokeTexture = "rbxasset://textures/particles/smoke_main.dds", 
+ SparkTexture = "rbxasset://textures/particles/sparkles_main.dds", 
+} 
+ 
+-- [1] LAYANAN DAN ALAT BANTU 
+local Players = game:GetService("Players") 
+local RunService = game:GetService("RunService") 
+local Workspace = game:GetService("Workspace") 
+local Lighting = game:GetService("Lighting") 
+local SoundService = game:GetService("SoundService") 
+local TweenService = game:GetService("TweenService") 
+local ContentProvider = game:GetService("ContentProvider") 
+local UserInputService = game:GetService("UserInputService") 
+ 
+local player = Players.LocalPlayer 
+local camera = Workspace.CurrentCamera 
+local terrain = Workspace:FindFirstChildOfClass("Terrain") 
+local isMobile = false -- maximum visual budgets on all devices 
+ 
+local UP = Vector3.yAxis 
+local rgb = Color3.fromRGB 
+local random = Random.new() 
+ 
+local Ranks = { Low = 1, Medium = 2, High = 3, Ultra = 4, Hyper = 5, Infinity = 6, Reality = 7, Nyata = 8, Semesta = 9 } 
+local Budget = { -- urut sesuai Ranks; di HP dipotong setengah 
+ blades = { 0, 0, 240, 420, 700, 1000, 1300, 2000, 2600 }, 
+ pebbles = { 0, 0, 10, 16, 24, 32, 40, 60, 72 }, 
+ puddles = { 0, 4, 8, 12, 16, 20, 24, 32, 40 }, 
+ ripples = { 0, 3, 4, 6, 8, 10, 12, 16, 20 }, 
+ fires = { 1, 2, 3, 4, 6, 8, 10, 14, 18 }, 
+ mist = { 0, 0, 3, 5, 6, 8, 10, 12, 14 }, 
+} 
+ 
+local World = { 
+ enabled = true, rank = 5, rain = 0, enclosure = 0, underwater = false, 
+ flash = false, hour = 12, time = 0, wetness = 0, 
+} 
+ 
+local function amount(kind) 
+ local value = Budget[kind][World.rank] or 0 
+ return if isMobile then math.ceil(value * 0.5) else value 
+end 
+ 
+local function damping(rate, dt) 
+ return 1 - math.exp(-rate * dt) 
+end 
+ 
+local function make(class, properties, parent) 
+ local instance = Instance.new(class) 
+ for property, value in properties do 
+ instance[property] = value 
+ end 
+ instance.Parent = parent 
+ return instance 
+end 
+ 
+local folder = make("Folder", { Name = "GFX_Elements" }, nil) 
+ 
+-- Semua part buatan: diam, tembus, tidak ikut raycast, dan diabaikan script lain 
+local function newPart(class, properties, parent) 
+ local part = Instance.new(class) 
+ part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, false, false, false 
+ part.CastShadow, part.Material = false, Enum.Material.SmoothPlastic 
+ for property, value in properties do 
+ part[property] = value 
+ end 
+ part:SetAttribute(Settings.IgnoreAttribute, true) 
+ part.Parent = parent or folder 
+ return part 
+end 
+ 
+local rayParams = RaycastParams.new() 
+rayParams.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+local function cast(origin, direction, ignoreWater) 
+ local list = { camera } 
+ if player.Character then 
+ table.insert(list, player.Character) 
+ end 
+ rayParams.FilterDescendantsInstances = list 
+ rayParams.IgnoreWater = ignoreWater == true 
+ return Workspace:Raycast(origin, direction, rayParams) 
+end 
+ 
+local function body() 
+ local character = player.Character 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ return root, humanoid 
+end 
+ 
+local function surfaceColor(hit) 
+ if hit.Instance == terrain then 
+ return terrain:GetMaterialColor(hit.Material) 
+ end 
+ return hit.Instance.Color 
+end 
+ 
+local failed = {} 
+local errorLabel 
+ 
+local function safely(name, callback, ...) 
+ if failed[name] then 
+ return 
+ end 
+ local ok, message = pcall(callback, ...) 
+ if not ok then 
+ failed[name] = tostring(message) 
+ warn("[Elemen Alam] " .. name .. ": " .. tostring(message)) 
+ if errorLabel then 
+ errorLabel.Text ..= "\n" .. name .. ": " .. tostring(message) 
+ errorLabel.Visible = true 
+ end 
+ end 
+en
