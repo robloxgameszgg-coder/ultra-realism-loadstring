@@ -1,0 +1,392 @@
+re(spot, sun) 
+ if length then 
+ Shafts.add(spot, sun, length, camera) 
+ end 
+ end 
+ end 
+ end 
+end 
+ 
+function Shafts.update(dt, camera) 
+ if Shafts.list[1] and Shafts.list[1].part.Parent ~= camera then 
+ Shafts.clear() 
+ end 
+ local maximum = amount("shafts") 
+ local sun = Lighting:GetSunDirection() 
+ local possible = Settings.Shafts.Enabled and maximum > 0 and sun.Y > 0.1 
+ and World.rain < 0.25 and not World.underwater 
+ Shafts.timer += dt 
+ if Shafts.timer >= 0.3 then 
+ Shafts.timer = 0 
+ for _, shaft in Shafts.list do 
+ local keep = possible and (shaft.spot - camera.Focus.Position).Magnitude < 45 
+ and sunReaches(shaft.spot, sun) 
+ shaft.target = if keep then 1 else 0 
+ if keep then 
+ shaft.top.WorldPosition = shaft.spot + sun * shaft.length 
+ end 
+ end 
+ if possible then 
+ Shafts.search(camera, sun, maximum) 
+ end 
+ end 
+ for index = #Shafts.list, 1, -1 do 
+ local shaft = Shafts.list[index] 
+ shaft.alpha += (shaft.target - shaft.alpha) * damping(2, dt) 
+ if shaft.target == 0 and shaft.alpha < 0.03 then 
+ shaft.part:Destroy() 
+ table.remove(Shafts.list, index) 
+ elseif math.abs(shaft.alpha - shaft.shown) > 0.02 then 
+ Shafts.paint(shaft) 
+ end 
+ end 
+end 
+ 
+-- [4] SENTER: cahaya dan bayangan dinamis, menyusul pandangan seperti tangan asli 
+local Torch = { part = nil, aim = nil } 
+ 
+function Torch.clear() 
+ if Torch.part then 
+ Torch.part:Destroy() 
+ Torch.part = nil 
+ end 
+end 
+ 
+function Torch.update(dt, camera) 
+ local mode = Settings.Torch.Mode 
+ local night = World.hour < 5.8 or World.hour > 18.4 
+ local wanted = mode == "On" or (mode == "Auto" and night and World.rank >= 2) 
+ local head = player.Character and player.Character:FindFirstChild("Head") 
+ if not (wanted and head) then 
+ Torch.clear() 
+ return 
+ end 
+ local look = camera.CFrame.LookVector 
+ if Torch.part and Torch.part.Parent ~= camera then 
+ Torch.clear() 
+ end 
+ if not Torch.part then 
+ Torch.part = visualPart("GFX_Torch", Vector3.new(0.2, 0.2, 0.2), { Transparency = 1 }) 
+ make("SpotLight", { 
+ Face = Enum.NormalId.Front, Angle = 64, Range = 55, Brightness = 1.6, 
+ Color = rgb(255, 236, 208), Shadows = true, 
+ }, Torch.part) 
+ Torch.part.Parent = camera 
+ Torch.aim = look 
+ end 
+ Torch.aim = Torch.aim:Lerp(look, damping(9, dt)) 
+ if Torch.aim.Magnitude < 0.05 then 
+ Torch.aim = look 
+ end 
+ local origin = head.Position + look * 0.9 + camera.CFrame.RightVector * 0.6 - Vector3.new(0, 0.5, 0) 
+ Torch.part.CFrame = CFrame.lookAt(origin, origin + Torch.aim) 
+end 
+ 
+-- [5] API BERKEDIP: lampu bernama api, obor, lilin, dan sejenisnya 
+local FireWords = wordSet("fire flame torch candle campfire bonfire lantern api obor lilin unggun") 
+local Flicker = { lights = {}, timer = 0 } 
+ 
+function Flicker.consider(instance) 
+ if not instance:IsA("Light") or Flicker.lights[instance] then 
+ return 
+ end 
+ local host = instance.Parent 
+ if hasWord(instance, FireWords) or (host and host:FindFirstChildOfClass("Fire")) then 
+ Flicker.lights[instance] = { range = instance.Range, seed = math.random() * 100 } 
+ end 
+end 
+ 
+function Flicker.update(dt) 
+ Flicker.timer += dt 
+ if Flicker.timer < 0.05 then 
+ return 
+ end 
+ Flicker.timer = 0 
+ for light, data in Flicker.lights do 
+ if light.Parent then 
+ change(light, "Range", data.range * (1 + math.noise(World.time * 9, data.seed) * 0.18)) 
+ else 
+ Flicker.lights[light], originals[light] = nil, nil 
+ end 
+ end 
+end 
+ 
+function Flicker.stop() 
+ for light in Flicker.lights do 
+ restore(light) 
+ end 
+end 
+ 
+-- [6] SUARA DINAMIS: teredam dinding/air, langkah sesuai lantai, suara alam 
+local Occlusion = { list = {}, known = {}, level = {}, cursor = 0, timer = 0 } 
+ 
+function Occlusion.consider(instance) 
+ if instance:IsA("Sound") and not Occlusion.known[instance] then 
+ local host = instance.Parent 
+ if host and (host:IsA("BasePart") or host:IsA("Attachment")) then 
+ Occlusion.known[instance] = true 
+ table.insert(Occlusion.list, instance) 
+ end 
+ end 
+end 
+ 
+local function equalizer(sound, name, low, mid, high) 
+ local effect = sound:FindFirstChild(name) 
+ if not effect then 
+ effect = make("EqualizerSoundEffect", { Name = name }, sound) 
+ end 
+ effect.LowGain, effect.MidGain, effect.HighGain = low, mid, high 
+end 
+ 
+local function muffle(sound, level) 
+ if level < 0.03 then 
+ local effect = sound:FindFirstChild("GFX_Occlusion") 
+ if effect then 
+ effect:Destroy() 
+ end 
+ return 
+ end 
+ equalizer(sound, "GFX_Occlusion", -2 * level, -10 * level, -28 * level) 
+end 
+ 
+local function soundBlocked(sound, ear) 
+ local host = sound.Parent 
+ local position 
+ if host:IsA("Attachment") then 
+ position, host = host.WorldPosition, host.Parent 
+ else 
+ position = host.Position 
+ end 
+ local offset = position - ear 
+ if offset.Magnitude > 150 then 
+ return false 
+ end 
+ local hit = cast(ear, offset) 
+ if not hit or hit.Instance == host or hit.Instance.Transparency > 0.5 then 
+ return false 
+ end 
+ local model = host and host:FindFirstAncestorOfClass("Model") 
+ if model and model:FindFirstChildOfClass("Humanoid") and hit.Instance:IsDescendantOf(model) then 
+ return false 
+ end 
+ return (hit.Position - position).Magnitude > 1.5 
+end 
+ 
+function Occlusion.update(dt, camera) 
+ Occlusion.timer += dt 
+ if Occlusion.timer < 0.2 then 
+ return 
+ end 
+ Occlusion.timer = 0 
+ local ear, character = camera.CFrame.Position, player.Character 
+ local checks = math.min(#Occlusion.list, if isMobile then 8 else 16) 
+ for _ = 1, checks do 
+ if #Occlusion.list == 0 then 
+ break 
+ end 
+ Occlusion.cursor = Occlusion.cursor % #Occlusion.list + 1 
+ local sound = Occlusion.list[Occlusion.cursor] 
+ local host = sound.Parent 
+ if not (host and sound:IsDescendantOf(Workspace) and (host:IsA("BasePart") or host:IsA("Attachment"))) then 
+ Occlusion.known[sound], Occlusion.level[sound] = nil, nil 
+ table.remove(Occlusion.list, Occlusion.cursor) 
+ Occlusion.cursor -= 1 
+ elseif sound.Playing then 
+ local target = 0 
+ if Settings.Sound.Occlusion then 
+ local own = character ~= nil and sound:IsDescendantOf(character) 
+ if World.underwater or (not own and soundBlocked(sound, ear)) then 
+ target = 1 
+ end 
+ end 
+ local level = Occlusion.level[sound] or 0 
+ level += (target - level) * 0.6 
+ Occlusion.level[sound] = level 
+ muffle(sound, level) 
+ end 
+ end 
+end 
+ 
+function Occlusion.stop() 
+ for _, sound in Occlusion.list do 
+ muffle(sound, 0) 
+ end 
+ table.clear(Occlusion.level) 
+end 
+ 
+local Tones = {} 
+for tone, materials in { 
+ soft = { 
+ Enum.Material.Grass, Enum.Material.LeafyGrass, Enum.Material.Sand, Enum.Material.Snow, 
+ Enum.Material.Mud, Enum.Material.Ground, Enum.Material.Fabric, Enum.Material.Carpet, 
+ }, 
+ wood = { Enum.Material.Wood, Enum.Material.WoodPlanks }, 
+ metal = { Enum.Material.Metal, Enum.Material.DiamondPlate, Enum.Material.CorrodedMetal }, 
+} do 
+ for _, material in materials do 
+ Tones[material] = tone 
+ end 
+end 
+local ToneGains = { soft = { -2, -6, -18 }, wood = { 3, 0, -7 }, metal = { -5, 1, 6 } } -- low, mid, high 
+ 
+local Footfall = { sound = nil, tone = nil } 
+ 
+function Footfall.clear() 
+ local effect = Footfall.sound and Footfall.sound:FindFirstChild("GFX_Step") 
+ if effect then 
+ effect:Destroy() 
+ end 
+ Footfall.sound, Footfall.tone = nil, nil 
+end 
+ 
+function Footfall.update() 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ local sound = root and root:FindFirstChild("Running") -- suara langkah bawaan Roblox 
+ if not (Settings.Sound.Footsteps and humanoid and sound and sound:IsA("Sound")) then 
+ Footfall.clear() 
+ return 
+ end 
+ local tone = Tones[humanoid.FloorMaterial] 
+ if sound == Footfall.sound and tone == Footfall.tone then 
+ return 
+ end 
+ Footfall.clear() 
+ Footfall.sound, Footfall.tone = sound, tone 
+ if tone then 
+ local gains = ToneGains[tone] 
+ equalizer(sound, "GFX_Step", gains[1], gains[2], gains[3]) 
+ end 
+end 
+ 
+local Ambience = { sounds = {}, thunder = nil, flashed = false } 
+ 
+function Ambience.get(name) 
+ local sound = Ambience.sounds[name] 
+ if sound and sound.Parent == SoundService then 
+ return sound 
+ end 
+ local id, speed = Settings.Sound[name], 1 
+ if id == "" and name == "Wind" then 
+ local character = player.Character 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ local falling = root and root:FindFirstChild("FreeFalling") 
+ if falling and falling:IsA("Sound") then 
+ id, speed = falling.SoundId, 0.6 
+ end 
+ end 
+ if id == "" then 
+ return nil 
+ end 
+ sound = make("Sound", { 
+ Name = "GFX_" .. name, SoundId = id, Looped = name ~= "Thunder", Volume = 0, PlaybackSpeed = speed, 
+ }, SoundService) 
+ Ambience.sounds[name] = sound 
+ return sound 
+end 
+ 
+function Ambience.stop() 
+ for _, sound in Ambience.sounds do 
+ sound:Destroy() 
+ end 
+ table.clear(Ambience.sounds) 
+ Ambience.thunder = nil 
+end 
+ 
+function Ambience.update(dt) 
+ local day = World.hour > 6 and World.hour < 18 
+ local outdoor = if World.underwater then 0 else 1 - 0.75 * World.enclosure 
+ local dry = World.rain < 0.2 
+ local targets = { 
+ Rain = World.rain * outdoor, 
+ Wind = math.clamp(Workspace.GlobalWind.Magnitude / 30, 0.1, 1) * outdoor 
+ * (if Settings.Sound.Wind == "" then 0.5 else 1), -- desir pinjaman dibuat pelan 
+ Birds = if day and dry then outdoor else 0, 
+ Crickets = if not day and dry then outdoor else 0, 
+ } 
+ for name, target in targets do 
+ local sound = Ambience.get(name) 
+ if sound then 
+ sound.Volume += (target * Settings.Sound.Volume - sound.Volume) * damping(1.5, dt) 
+ equalizer(sound, "GFX_Indoor", 0, -8 * World.enclosure, -22 * World.enclosure) 
+ if not sound.Playing then 
+ sound:Play() 
+ end 
+ end 
+ end 
+ if World.flash and not Ambience.flashed then 
+ Ambience.thunder = (Lighting:GetAttribute("GFX_BoltDistance") or math.random(700, 3000)) / 1225 
+ end 
+ Ambience.flashed = World.flash 
+ if Ambience.thunder then 
+ Ambience.thunder -= dt 
+ if Ambience.thunder <= 0 then 
+ Ambience.thunder = nil 
+ local sound = Ambience.get("Thunder") 
+ if sound then 
+ sound.Volume = Settings.Sound.Volume * outdoor 
+ sound:Play() 
+ end 
+ end 
+ end 
+end 
+ 
+-- [7] MAKHLUK HIDUP: burung di langit dan kupu-kupu di atas rumput 
+local function destroyParts(list) 
+ for _, item in list do 
+ for _, part in item.parts do 
+ part:Destroy() 
+ end 
+ end 
+ table.clear(list) 
+end 
+ 
+local function piece(name, size, color, camera) 
+ local part = visualPart(name, size, { Color = color }) 
+ part.Parent = camera 
+ return part 
+end 
+ 
+local Birds = { list = {}, center = nil } 
+ 
+function Birds.clear() 
+ destroyParts(Birds.list) 
+ Birds.center = nil 
+end 
+ 
+function Birds.update(dt, camera) 
+ if Birds.list[1] and Birds.list[1].parts[1].Parent ~= camera then 
+ Birds.clear() 
+ end 
+ local count = amount("birds") 
+ local day = World.hour > 6 and World.hour < 18 
+ if not (Settings.Life.Birds and day and World.rain < 0.2 and World.enclosure < 0.5 and not World.underwater) then 
+ count = 0 
+ end 
+ while #Birds.list > count do 
+ destroyParts({ table.remove(Birds.list) }) 
+ end 
+ if #Birds.list < count then 
+ local dark, wing = rgb(38, 38, 42), Vector3.new(1.5, 0.06, 0.55) 
+ table.insert(Birds.list, { 
+ parts = { 
+ piece("GFX_Bird", Vector3.new(0.35, 0.3, 1.1), dark, camera), 
+ piece("GFX_Bird", wing, dark, camera), 
+ piece("GFX_Bird", wing, dark, camera), 
+ }, 
+ radius = 40 + math.random() * 55, height = 45 + math.random() * 40, 
+ speed = 0.18 + math.random() * 0.16, flap = 6 + math.random() * 4, 
+ phase = math.random() * math.pi * 2, 
+ }) 
+ end 
+ local focus = camera.Focus.Position 
+ Birds.center = if Birds.center then Birds.center:Lerp(focus, damping(0.15, dt)) else focus 
+ for _, bird in Birds.list do 
+ local angle = World.time * bird.speed + bird.phase 
+ local position = Birds.center + Vector3.new( 
+ math.cos(angle) * bird.radius, 
+ bird.height + math.sin(World.time * 0.6 + bird.phase) * 4, 
+ math.sin(angle) * bird.radius) 
+ local frame = CFrame.lookAt(position, position + Vector3.new(-math.sin(angle), 0, math.cos(angle))) 
+ local flap = math.sin(World.time * bir
