@@ -1,0 +1,389 @@
+en 
+ return 
+ end 
+ local record = { 
+ kind = kind, 
+ material = instance.Material, 
+ reflectance = instance.Reflectance, 
+ lastReflectance = instance.Reflectance, 
+ color = instance.Color, 
+ lastColor = instance.Color, 
+ } 
+ Surfaces.records[instance] = record 
+ Surfaces.count += 1 
+ if kind == "floor" then 
+ table.insert(Surfaces.floors, instance) 
+ record.index = #Surfaces.floors 
+ end 
+ Surfaces.apply(instance, record) 
+end 
+ 
+-- Saat part dilepas (dihapus/streaming), kembalikan nilai aslinya 
+function Surfaces.remove(instance) 
+ Glow.remove(instance) 
+ Shadows.remove(instance) 
+ if Surfaces.emitters[instance] then 
+ State.restore(instance) 
+ Surfaces.emitters[instance] = nil 
+ end 
+ local record = Surfaces.records[instance] 
+ if not record then 
+ return 
+ end 
+ pcall(writeProperty, instance, "Reflectance", record.reflectance) 
+ if record.kind == "wet" or record.kind == "floor" then 
+ pcall(writeProperty, instance, "Color", record.color) 
+ end 
+ local index = record.index 
+ if index then 
+ local last = table.remove(Surfaces.floors) 
+ if last ~= instance then 
+ Surfaces.floors[index] = last 
+ Surfaces.records[last].index = index 
+ end 
+ end 
+ Surfaces.records[instance] = nil 
+ Surfaces.count -= 1 
+end 
+ 
+function Surfaces.start() 
+ Surfaces.started = true 
+ local function push(instance) 
+ if instance:IsA("BasePart") or instance:IsA("ParticleEmitter") or instance:IsA("Light") then 
+ table.insert(Surfaces.queue, instance) 
+ end 
+ end 
+ Workspace.DescendantAdded:Connect(push) 
+ Workspace.DescendantRemoving:Connect(Surfaces.remove) 
+ CollectionService:GetInstanceAddedSignal(Settings.Surfaces.WetTag):Connect(function(instance) 
+ Surfaces.remove(instance) 
+ push(instance) 
+ end) 
+ for _, instance in Workspace:GetDescendants() do 
+ push(instance) 
+ end 
+end 
+ 
+function Surfaces.setActive(active) 
+ if Surfaces.active == active then 
+ return 
+ end 
+ Surfaces.active = active 
+ if active and not Surfaces.started then 
+ Surfaces.start() 
+ end 
+ for part, record in Surfaces.records do 
+ Surfaces.apply(part, record) 
+ end 
+ for emitter in Surfaces.emitters do 
+ if active then 
+ State.set(emitter, "LightInfluence", 1) 
+ else 
+ State.restore(emitter) 
+ end 
+ end 
+end 
+ 
+-- Dikerjakan sedikit demi sedikit per frame agar tidak patah-patah 
+function Surfaces.step() 
+ if not Surfaces.started then 
+ return 
+ end 
+ local budget = Settings.Surfaces.PartsPerFrame 
+ while budget > 0 and Surfaces.head <= #Surfaces.queue do 
+ local instance = Surfaces.queue[Surfaces.head] 
+ Surfaces.queue[Surfaces.head] = false 
+ Surfaces.head += 1 
+ budget -= 1 
+ Surfaces.add(instance) 
+ end 
+ if Surfaces.head > #Surfaces.queue and Surfaces.head > 1 then 
+ table.clear(Surfaces.queue) 
+ Surfaces.head = 1 
+ end 
+ 
+ if not Surfaces.active then 
+ return 
+ end 
+ local target = if Settings.Surfaces.WetFloorsInRain then Weather.current.wet else 0 
+ local difference = math.abs(target - Surfaces.wet) 
+ if not Surfaces.cursor and (difference > 0.04 or (difference > 0 and Weather.progress >= 1)) then 
+ Surfaces.wet = target 
+ Surfaces.cursor = 1 
+ end 
+ if Surfaces.cursor then 
+ for _ = 1, Settings.Surfaces.PartsPerFrame do 
+ local part = Surfaces.floors[Surfaces.cursor] 
+ if not part then 
+ Surfaces.cursor = nil 
+ break 
+ end 
+ Surfaces.apply(part, Surfaces.records[part]) 
+ Surfaces.cursor += 1 
+ end 
+ end 
+end 
+ 
+-- [10] WATER: air Terrain dan efek bawah air 
+local Water = { underwater = false } 
+ 
+function Water.apply(preset, weather) 
+ if not Settings.Water.Enabled then 
+ return 
+ end 
+ State.set(terrain, "WaterWaveSize", math.clamp(weather.wave * preset.WaveScale, 0, 1)) 
+ State.set(terrain, "WaterWaveSpeed", math.clamp(weather.waveSpeed, 0, 100)) 
+ State.set(terrain, "WaterTransparency", math.clamp(weather.clarity, 0, 1)) 
+ State.set(terrain, "WaterReflectance", math.clamp(preset.WaterReflect, 0, 1)) 
+end 
+ 
+function Water.isUnder(position) 
+ local cell = Vector3.new( 
+ math.floor(position.X / 4), math.floor(position.Y / 4), math.floor(position.Z / 4) 
+ ) * 4 
+ local region = Region3.new(cell, cell + Vector3.new(4, 4, 4)) 
+ local ok, materials, occupancy = pcall(terrain.ReadVoxels, terrain, region, 4) 
+ if not ok or materials[1][1][1] ~= Enum.Material.Water then 
+ return false 
+ end 
+ return position.Y < cell.Y + 4 * occupancy[1][1][1] 
+end 
+ 
+-- [11] RAIN: hujan partikel yang mengikuti kamera dan berhenti di dalam ruangan 
+local Rain = { part = nil, emitter = nil } 
+ 
+function Rain.build() 
+ local part = Instance.new("Part") 
+ part.Name = "GFX_RainVolume" 
+ part.Size = Vector3.new(90, 1, 90) 
+ part.Anchored = true 
+ part.CanCollide = false 
+ part.CanQuery = false 
+ part.CanTouch = false 
+ part.CastShadow = false 
+ part.Transparency = 1 
+ 
+ local emitter = Instance.new("ParticleEmitter") 
+ emitter.Color = ColorSequence.new(rgb(196, 210, 232)) 
+ emitter.Size = NumberSequence.new(0.45) 
+ emitter.Squash = NumberSequence.new(2.6) 
+ emitter.Transparency = NumberSequence.new(0.35) 
+ emitter.Speed = NumberRange.new(85, 105) 
+ emitter.Lifetime = NumberRange.new(0.6, 0.8) 
+ emitter.EmissionDirection = Enum.NormalId.Bottom 
+ emitter.Orientation = Enum.ParticleOrientation.FacingCameraWorldUp 
+ emitter.SpreadAngle = Vector2.new(3, 3) 
+ emitter.LightEmission = 0.2 
+ emitter.LightInfluence = 0.8 
+ emitter.Enabled = false 
+ emitter.Parent = part 
+ 
+ Rain.part, Rain.emitter = part, emitter 
+end 
+ 
+function Rain.update(preset, camera) 
+ local intensity = Weather.current.rain * (1 - Probe.enclosure) 
+ if intensity < 0.02 or Water.underwater then 
+ if Rain.emitter then 
+ Rain.emitter.Enabled = false 
+ end 
+ return 
+ end 
+ if not Rain.part then 
+ Rain.build() 
+ end 
+ if Rain.part.Parent ~= camera and not pcall(writeProperty, Rain.part, "Parent", camera) then 
+ Rain.build() 
+ Rain.part.Parent = camera 
+ end 
+ local look = camera.CFrame.LookVector 
+ Rain.part.CFrame = CFrame.new(camera.CFrame.Position + Vector3.new(look.X * 18, 34, look.Z * 18)) 
+ local wind = Weather.current.wind 
+ Rain.emitter.Acceleration = Vector3.new(wind.X, 0, wind.Z) 
+ Rain.emitter.Rate = preset.RainRate * intensity 
+ Rain.emitter.Enabled = true 
+end 
+ 
+function Rain.destroy() 
+ if Rain.part then 
+ Rain.part:Destroy() 
+ Rain.part, Rain.emitter = nil, nil 
+ end 
+end 
+ 
+-- [11a] BODY: keadaan fisik karakter (dipakai napas, kedipan, langkah, condong) 
+local Body = { 
+ character = nil, humanoid = nil, root = nil, velocity = Vector3.zero, 
+ speed = 0, grounded = true, fallSpeed = 0, landed = 0, exertion = 0, breathPhase = 0, 
+} 
+ 
+function Body.update(dt) 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ if character ~= Body.character then 
+ Body.grounded, Body.fallSpeed, Body.exertion = true, 0, 0 
+ end 
+ Body.character, Body.humanoid, Body.root = character, humanoid, root 
+ Body.landed = 0 
+ if not (humanoid and root) then 
+ Body.speed = 0 
+ return 
+ end 
+ 
+ local velocity = root.AssemblyLinearVelocity 
+ local grounded = humanoid.FloorMaterial ~= Enum.Material.Air 
+ if grounded and not Body.grounded then 
+ Body.landed = math.clamp((Body.fallSpeed - 25) / 75, 0, 1) 
+ end 
+ Body.velocity = velocity 
+ Body.speed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude 
+ Body.grounded = grounded 
+ Body.fallSpeed = if grounded then 0 else math.max(-velocity.Y, 0) 
+ 
+ local rate = if Body.speed > 20 then 0.07 elseif Body.speed > 12 then 0.025 else -0.06 
+ Body.exertion = math.clamp(Body.exertion + rate * dt + Body.landed * 0.03, 0, 1) 
+ Body.breathPhase += dt * (1.6 + 3.2 * Body.exertion) 
+end 
+ 
+-- [11b] SUN: reaksi mata terhadap matahari (silau, adaptasi, godrays) 
+local Sun = { facing = 0, glare = 0, visible = false, timer = 0, params = RaycastParams.new() } 
+Sun.params.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+function Sun.isClear(origin, direction) 
+ Sun.params.FilterDescendantsInstances = Util.ignoreList() 
+ for _ = 1, 3 do 
+ local result = Workspace:Raycast(origin, direction * 1000, Sun.params) 
+ if not result then 
+ return true 
+ end 
+ if result.Instance.Transparency < 0.6 then 
+ return false 
+ end 
+ Sun.params:AddToFilter(result.Instance) 
+ end 
+ return false 
+end 
+ 
+function Sun.update(dt, camera) 
+ local direction = Lighting:GetSunDirection() 
+ local dot = camera.CFrame.LookVector:Dot(direction) 
+ local above = direction.Y > 0 
+ Sun.timer += dt 
+ if Sun.timer >= 0.1 then 
+ Sun.timer = 0 
+ Sun.visible = above and dot > 0.75 and Sun.isClear(camera.CFrame.Position, direction) 
+ end 
+ Sun.facing = if above then math.clamp((dot - 0.3) / 0.7, 0, 1) else 0 
+ local target = if Sun.visible then math.clamp((dot - 0.8) / 0.18, 0, 1) * (1 - Weather.current.grey) else 0 
+ local rate = if target > Sun.glare then 5 else 1.5 
+ Sun.glare += (target - Sun.glare) * Util.damping(rate, dt) 
+end 
+ 
+-- [11c] EYES: kedipan mata alami (cepat menutup, lebih lambat membuka) 
+local Eyes = { gui = nil, lids = {}, time = nil, wait = 3, amount = 0, squint = 0, humanoid = nil, health = 0 } 
+local CLOSE, HOLD, OPEN = 0.07, 0.045, 0.17 
+ 
+function Eyes.build() 
+ local playerGui = player:FindFirstChildOfClass("PlayerGui") 
+ if not playerGui then 
+ return 
+ end 
+ local gui = make("ScreenGui", { 
+ Name = "GFX_Eyes", ResetOnSpawn = false, IgnoreGuiInset = true, 
+ DisplayOrder = -100, 
+ }, playerGui) 
+ 
+ for _, isTop in { true, false } do 
+ local lid = make("Frame", { 
+ BorderSizePixel = 0, BackgroundColor3 = BLACK, Visible = false, 
+ AnchorPoint = Vector2.new(0, if isTop then 0 else 1), 
+ Position = UDim2.new(0, 0, if isTop then 0 else 1, 0), 
+ }, gui) 
+ local feather = make("Frame", { 
+ BorderSizePixel = 0, BackgroundColor3 = BLACK, Size = UDim2.new(1, 0, 0, 44), 
+ AnchorPoint = Vector2.new(0, if isTop then 0 else 1), 
+ Position = UDim2.new(0, 0, if isTop then 1 else 0, 0), 
+ }, lid) 
+ make("UIGradient", { 
+ Rotation = 90, 
+ Transparency = if isTop then NumberSequence.new(0, 1) else NumberSequence.new(1, 0), 
+ }, feather) 
+ table.insert(Eyes.lids, lid) 
+ end 
+ Eyes.gui = gui 
+end 
+ 
+function Eyes.render() 
+ local cover = math.max(Eyes.amount * 0.53, Eyes.squint) 
+ for _, lid in Eyes.lids do 
+ lid.Visible = cover > 0.004 
+ lid.Size = UDim2.new(1, 0, cover, 0) 
+ end 
+end 
+ 
+function Eyes.reset() 
+ Eyes.time, Eyes.amount, Eyes.squint = nil, 0, 0 
+ Eyes.render() 
+end 
+ 
+function Eyes.update(dt) 
+ local config = Settings.Blink 
+ if not config.Enabled then 
+ Eyes.reset() 
+ return 
+ end 
+ if not Eyes.gui then 
+ Eyes.build() 
+ end 
+ 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ if humanoid then 
+ if humanoid == Eyes.humanoid and humanoid.Health < Eyes.health - 5 and not Eyes.time then 
+ Eyes.time = 0 
+ end 
+ Eyes.humanoid, Eyes.health = humanoid, humanoid.Health 
+ end 
+ 
+ if not Eyes.time then 
+ Eyes.wait -= dt 
+ if Eyes.wait <= 0 then 
+ Eyes.time = 0 
+ end 
+ end 
+ if Eyes.time then 
+ Eyes.time += dt 
+ local t = Eyes.time 
+ if t < CLOSE then 
+ Eyes.amount = (t / CLOSE) ^ 2 
+ elseif t < CLOSE + HOLD then 
+ Eyes.amount = 1 
+ elseif t < CLOSE + HOLD + OPEN then 
+ Eyes.amount = (1 - (t - CLOSE - HOLD) / OPEN) ^ 3 
+ else 
+ Eyes.time, Eyes.amount = nil, 0 
+ local range = config.Interval 
+ Eyes.wait = (if math.random() < config.DoubleChance 
+ then 0.12 
+ else range[1] + math.random() * (range[2] - range[1])) * (1 - 0.4 * Body.exertion) 
+ * (1 - 0.35 * Weather.current.rain * (1 - Probe.enclosure)) 
+ end 
+ end 
+ 
+ Eyes.squint += (Sun.glare * config.SunSquint - Eyes.squint) * Util.damping(8, dt) 
+ Eyes.render() 
+end 
+ 
+-- [11d] MOTION BLUR: mengikuti kecepatan putar dan gerak kamera 
+local Motion = { size = 0, look = nil, position = nil } 
+ 
+function Motion.update(dt, preset, camera) 
+ local config = Settings.MotionBlur 
+ local effect = Effects.own("motion", "BlurEffect", "GFX_MotionBlur") 
+ local look, position = camera.CFrame.LookVector, camera.CFrame.Position 
+ 
+ local target = 0 
+ if config.Enabled and Motion.look then 
+ local step = math.max(dt, 1 / 240) 
+ local turn = math.acos(math.clamp(look:Dot(Motio
