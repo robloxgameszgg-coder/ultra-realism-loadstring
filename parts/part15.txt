@@ -1,0 +1,331 @@
+n or World.rank < 2 then 
+ Eye.clearEffect() 
+ return 
+ end 
+ if not Eye.effect or Eye.effect.Parent ~= Lighting then 
+ Eye.effect = make("ColorCorrectionEffect", { Name = "GFX_Eye" }, Lighting) 
+ Eye.effect:SetAttribute("GFX_Own", true) 
+ end 
+ local day = World.hour > 6.5 and World.hour < 17.5 
+ if World.enclosure > 0.65 and not Eye.inside then 
+ Eye.inside = true 
+ Eye.adapt = if day then -0.8 else 0 -- masuk ruangan: sesaat gelap 
+ elseif World.enclosure < 0.35 and Eye.inside then 
+ Eye.inside = false 
+ Eye.adapt = if day then 1 else 0 -- keluar: sesaat silau 
+ end 
+ Eye.adapt -= Eye.adapt * damping(1.1, dt) 
+ 
+ local sun = Lighting:GetSunDirection() 
+ local facing = camera.CFrame.LookVector:Dot(sun) 
+ Eye.timer -= dt 
+ if Eye.timer <= 0 then 
+ Eye.timer = 0.2 
+ Eye.clear = sun.Y > 0.02 and facing > 0.88 and not cast(camera.CFrame.Position, sun * 900, true) 
+ end 
+ local target = if Eye.clear then math.clamp((facing - 0.88) / 0.12, 0, 1) else 0 
+ Eye.dazzle += (target - Eye.dazzle) * damping(if target > Eye.dazzle then 6 else 1.5, dt) 
+ Eye.effect.Brightness = Eye.dazzle * 0.06 + Eye.adapt * 0.1 
+ Eye.effect.Contrast = -Eye.dazzle * 0.06 
+ Eye.effect.Saturation = -Eye.dazzle * 0.18 
+end 
+ 
+-- Nature control panel removed.
+-- [8] PUTARAN UTAMA 
+local function readWorld(dt) 
+ World.enabled = Settings.Enabled and Lighting:GetAttribute("GFX_Enabled") ~= false 
+ World.rank = Ranks[Lighting:GetAttribute("GFX_Preset") or ""] or 5 
+ World.rain = Lighting:GetAttribute("GFX_Rain") or 0 
+ World.enclosure = Lighting:GetAttribute("GFX_Enclosure") or 0 
+ World.underwater = Lighting:GetAttribute("GFX_Underwater") == true 
+ World.flash = Lighting:GetAttribute("GFX_Flash") == true 
+ World.hour = Lighting.ClockTime 
+ World.time += dt 
+end 
+ 
+local function disableAll() 
+ Grass.clear() 
+ Grass.decorate(false) 
+ Grass.wantDecor = nil 
+ Pebbles.clear() 
+ Puddles.clear() 
+ Rings.clear() 
+ Nature.clear() 
+ Mist.clear() 
+ Rainbow.clear() 
+ Eye.clearEffect() 
+ folder:ClearAllChildren() 
+end 
+ 
+local running = true 
+ 
+safely("Pindai", Scanner.start) 
+ 
+RunService:BindToRenderStep("GFX_Elements", Enum.RenderPriority.Camera.Value + 3, function(dt) 
+ dt = math.min(dt, 0.1) 
+ camera = Workspace.CurrentCamera 
+ safely("Dunia", readWorld, dt) 
+ if not camera then 
+ return 
+ end 
+ if not World.enabled then 
+ if running then 
+ running = false 
+ safely("Berhenti", disableAll) 
+ end 
+ return 
+ end 
+ running = true 
+ if folder.Parent ~= camera then 
+ folder.Parent = camera 
+ end 
+ 
+ local root, humanoid = body() 
+ local center = if root then root.Position else camera.Focus.Position 
+ local feet = nil 
+ if root and humanoid then 
+ local drop = if humanoid.RigType == Enum.HumanoidRigType.R15 then humanoid.HipHeight + root.Size.Y / 2 else 3 
+ feet = root.Position - Vector3.new(0, drop, 0) 
+ end 
+ 
+ local decor = Settings.Grass and World.rank >= 3 
+ if decor ~= Grass.wantDecor then 
+ Grass.wantDecor = decor 
+ safely("Dekorasi", Grass.decorate, decor) 
+ safely("Rumput", Grass.clear) 
+ end 
+ safely("Rumput", Grass.update, dt, center, feet) 
+ safely("Kerikil", Pebbles.update, dt, center, root, feet) 
+ safely("Genangan", Puddles.update, dt, center, root, feet) 
+ safely("Riak", Rings.update, dt) 
+ safely("Pindai", Scanner.step) 
+ safely("Api", Nature.update, dt, center) 
+ safely("Gelembung", Bubbles.update, dt) 
+ safely("Kabut", Mist.update, dt, center) 
+ safely("Pelangi", Rainbow.update, dt) 
+ safely("Petir", Lightning.update) 
+ safely("Mata", Eye.update, dt) 
+end) 
+ 
+end) -- akhir BAGIAN 3 / 4 : ELEMEN ALAM 
+ 
+-- ==================== BAGIAN 4 / 4 : SALJU, KONDISI TUBUH, BINTANG JATUH ==================== 
+task.spawn(function() 
+local Settings = { 
+ Snow = true, -- butiran salju saat cuaca "Snow" 
+ Body = true, -- efek darah rendah, kena damage, dan lelah 
+ Meteors = true, -- di dunia nyata lebih jarang; jedanya dipercepat supaya terlihat 
+ MeteorSeconds = { 15, 45 }, 
+ HeartbeatBelow = 0.5, -- sisa darah (0..1) saat penglihatan mulai terganggu 
+} 
+ 
+local Players = game:GetService("Players") 
+local Lighting = game:GetService("Lighting") 
+local Workspace = game:GetService("Workspace") 
+local RunService = game:GetService("RunService") 
+local UserInputService = game:GetService("UserInputService") 
+ 
+local player = Players.LocalPlayer 
+local rgb = Color3.fromRGB 
+local random = Random.new() 
+local mobile = false -- maximum snow budget on all devices 
+local SNOW_RATE = { 
+ Low = 60, Medium = 120, High = 200, Ultra = 280, Hyper = 360, 
+ Infinity = 420, Reality = 460, Nyata = 480, Semesta = 500, 
+} 
+ 
+local function make(className, properties, parent) 
+ local instance = Instance.new(className) 
+ for property, value in properties do 
+ instance[property] = value 
+ end 
+ instance.Parent = parent 
+ return instance 
+end 
+ 
+local function attribute(name, default) 
+ local value = Lighting:GetAttribute(name) 
+ if value == nil then 
+ return default 
+ end 
+ return value 
+end 
+ 
+local function hiddenPart(name, size) 
+ local part = make("Part", { 
+ Name = name, Size = size, Anchored = true, CanCollide = false, CanQuery = false, 
+ CanTouch = false, CastShadow = false, Transparency = 1, 
+ }, nil) 
+ part:SetAttribute("NoGraphicsFX", true) 
+ return part 
+end 
+ 
+-- [A] SALJU: butiran jatuh pelan, terbawa angin, tidak turun di dalam ruangan 
+local Snow = { part = nil, emitter = nil } 
+ 
+function Snow.update(camera) 
+ local amount = attribute("GFX_Snow", 0) * (1 - attribute("GFX_Enclosure", 0)) 
+ if not Settings.Snow or amount < 0.03 or not attribute("GFX_Enabled", true) 
+ or attribute("GFX_Underwater", false) then 
+ if Snow.emitter then 
+ Snow.emitter.Enabled = false 
+ end 
+ return 
+ end 
+ if not Snow.part or Snow.part.Parent ~= camera then 
+ if Snow.part then 
+ Snow.part:Destroy() 
+ end 
+ Snow.part = hiddenPart("GFX_Snow", Vector3.new(90, 1, 90)) 
+ Snow.emitter = make("ParticleEmitter", { 
+ Texture = "rbxasset://textures/particles/sparkles_main.dds", 
+ Color = ColorSequence.new(rgb(245, 248, 255)), 
+ Size = NumberSequence.new({ 
+ NumberSequenceKeypoint.new(0, 0.16, 0.08), NumberSequenceKeypoint.new(1, 0.16, 0.08), 
+ }), 
+ Transparency = NumberSequence.new(0.1), 
+ Speed = NumberRange.new(4, 7), 
+ Lifetime = NumberRange.new(7, 9), 
+ Rotation = NumberRange.new(0, 360), 
+ RotSpeed = NumberRange.new(-45, 45), 
+ SpreadAngle = Vector2.new(28, 28), 
+ EmissionDirection = Enum.NormalId.Bottom, 
+ LightInfluence = 1, 
+ LightEmission = 0.15, 
+ Enabled = false, 
+ }, Snow.part) 
+ Snow.part.Parent = camera 
+ end 
+ local look = camera.CFrame.LookVector 
+ Snow.part.CFrame = CFrame.new(camera.CFrame.Position + Vector3.new(look.X * 20, 28, look.Z * 20)) 
+ local wind = Workspace.GlobalWind 
+ Snow.emitter.Acceleration = Vector3.new(wind.X * 0.15, -0.3, wind.Z * 0.15) 
+ local rate = SNOW_RATE[attribute("GFX_Preset", "High")] or 200 
+ Snow.emitter.Rate = rate * amount * (if mobile then 0.5 else 1) 
+ Snow.emitter.Enabled = true 
+end 
+ 
+-- [B] TUBUH: penglihatan memudar dan menyempit saat darah rendah, detak jantung 
+-- "lub-dub" sekitar 66 sampai 126 per menit, kilatan saat terluka, napas saat lelah 
+local Body = { 
+ humanoid = nil, health = nil, color = nil, gui = nil, frames = {}, 
+ flash = 0, beat = 0, breath = 0, 
+} 
+ 
+function Body.build() 
+ Body.gui = make("ScreenGui", { 
+ Name = "GFX_Vignette", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = -5, 
+ }, player:WaitForChild("PlayerGui")) 
+ table.clear(Body.frames) 
+ local sides = { -- posisi, ukuran, arah gradasi (pekat di tepi layar) 
+ { UDim2.fromScale(0, 0), UDim2.fromScale(0.3, 1), 0 }, 
+ { UDim2.fromScale(0.7, 0), UDim2.fromScale(0.3, 1), 180 }, 
+ { UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.3), 90 }, 
+ { UDim2.fromScale(0, 0.7), UDim2.fromScale(1, 0.3), -90 }, 
+ } 
+ for _, side in sides do 
+ local frame = make("Frame", { 
+ Position = side[1], Size = side[2], BorderSizePixel = 0, BackgroundTransparency = 1, 
+ }, Body.gui) 
+ make("UIGradient", { Rotation = side[3], Transparency = NumberSequence.new(0, 1) }, frame) 
+ table.insert(Body.frames, frame) 
+ end 
+end 
+ 
+function Body.update(dt) 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ local active = Settings.Body and attribute("GFX_Enabled", true) and humanoid ~= nil and humanoid.Health > 0 
+ if humanoid ~= Body.humanoid then 
+ Body.humanoid, Body.health, Body.flash = humanoid, nil, 0 
+ end 
+ local severity, exertion = 0, 0 
+ if humanoid then 
+ local health, maximum = humanoid.Health, math.max(humanoid.MaxHealth, 1) 
+ if active then 
+ if Body.health and health < Body.health - 1 then 
+ Body.flash = math.min(1, Body.flash + (Body.health - health) / maximum * 3) 
+ end 
+ local threshold = Settings.HeartbeatBelow 
+ severity = math.clamp((threshold - health / maximum) / threshold, 0, 1) 
+ exertion = math.clamp((0.6 - attribute("GFX_Stamina", 1)) / 0.6, 0, 1) 
+ end 
+ Body.health = health 
+ end 
+ Body.flash *= math.exp(-4 * dt) 
+ 
+ Body.beat = (Body.beat + dt * (1.1 + severity)) % 1 
+ local pulse = math.exp(-((Body.beat - 0.1) / 0.05) ^ 2) + 0.6 * math.exp(-((Body.beat - 0.32) / 0.05) ^ 2) 
+ Body.breath = (Body.breath + dt * (0.3 + 0.5 * exertion)) % 1 
+ local breath = exertion * (0.5 + 0.5 * math.sin(Body.breath * 2 * math.pi)) 
+ 
+ local alpha = math.clamp(severity * (0.55 + 0.3 * pulse) + breath * 0.25 + Body.flash * 0.5, 0, 0.9) 
+ if alpha > 0.01 and (not Body.gui or not Body.gui.Parent) then 
+ Body.build() 
+ end 
+ if Body.gui then 
+ Body.gui.Enabled = alpha > 0.01 
+ for _, frame in Body.frames do 
+ frame.BackgroundTransparency = 1 - alpha 
+ frame.BackgroundColor3 = Color3.new(Body.flash * 0.6, 0, 0) 
+ end 
+ end 
+ 
+ local strength = math.max(severity, Body.flash) 
+ if strength > 0.01 then 
+ if not Body.color or not Body.color.Parent then 
+ Body.color = make("ColorCorrectionEffect", { Name = "GFX_BodyColor" }, Lighting) 
+ Body.color:SetAttribute("GFX_Own", true) 
+ end 
+ Body.color.Enabled = true 
+ Body.color.Saturation = -0.75 * severity 
+ Body.color.Brightness = -(0.06 + 0.05 * pulse) * severity 
+ Body.color.TintColor = Color3.new(1, 1, 1):Lerp(rgb(255, 170, 170), Body.flash) 
+ elseif Body.color then 
+ Body.color.Enabled = false 
+ end 
+end 
+ 
+-- [C] BINTANG JATUH: hanya malam hari, langit cerah, di luar ruangan 
+local Meteor = { list = {}, timer = 20 } 
+ 
+function Meteor.spawn(camera) 
+ local azimuth = random:NextNumber(0, 2 * math.pi) 
+ local elevation = random:NextNumber(math.rad(25), math.rad(55)) 
+ local direction = Vector3.new( 
+ math.cos(azimuth) * math.cos(elevation), math.sin(elevation), math.sin(azimuth) * math.cos(elevation)) 
+ local side = direction:Cross(Vector3.yAxis).Unit 
+ local velocity = (side * random:NextNumber(-1, 1) - Vector3.yAxis * 0.6).Unit * 450 
+ local width = velocity:Cross(direction).Unit * 0.9 
+ local part = hiddenPart("GFX_Meteor", Vector3.one * 0.2) 
+ part.CFrame = CFrame.new(camera.CFrame.Position + direction * 500) 
+ local top = make("Attachment", { Position = width }, part) 
+ local bottom = make("Attachment", { Position = -width }, part) 
+ make("Trail", { 
+ Attachment0 = top, Attachment1 = bottom, Lifetime = 0.45, FaceCamera = true, 
+ LightEmission = 1, LightInfluence = 0, Color = ColorSequence.new(rgb(235, 242, 255)), 
+ Transparency = NumberSequence.new(0, 1), WidthScale = NumberSequence.new(1, 0), 
+ }, part) 
+ part.Parent = camera 
+ table.insert(Meteor.list, { part = part, velocity = velocity, age = 0 }) 
+end 
+ 
+function Meteor.update(dt, camera) 
+ for index = #Meteor.list, 1, -1 do 
+ local meteor = Meteor.list[index] 
+ meteor.age += dt 
+ if meteor.age > 1.4 or not meteor.part.Parent then 
+ meteor.part:Destroy() 
+ table.remove(Meteor.list, index) 
+ elseif meteor.age < 0.8 then 
+ meteor.part.CFrame += meteor.velocity * dt 
+ end 
+ end 
+ local hour = Lighting.ClockTime 
+ if not (Settings.Meteors and (hour >= 19.5 or hour < 4.5) and attribute("GFX_Enabled", true) 
+ and attribute("GFX_Cover", 0.5) < 0.6 and attribute("GFX_Enclosure", 0) < 0.2 
+ and not attribute("GFX_Underwater", false)) then 
+ return 
+ end 
+ Meteor.timer -= dt 
+ if Meteor.timer 
