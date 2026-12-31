@@ -1,0 +1,333 @@
+.35 + 0.65 * t 
+ table.insert(parts, part) 
+ table.insert(frames, CFrame.new(ring.position + Vector3.new(math.cos(angle), 0, math.sin(angle)) * radius) 
+ * CFrame.Angles(0, -angle, 0)) 
+ end 
+ end 
+ end 
+ Workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged) 
+end 
+ 
+function Rings.clear() 
+ for _, ring in Rings.list do 
+ for _, part in ring.parts do 
+ part:Destroy() 
+ end 
+ end 
+ table.clear(Rings.list) 
+ Rings.next = 0 
+end 
+ 
+function Splash.emit(position, count) 
+ if not Splash.part or not Splash.part.Parent then 
+ Splash.part = newPart("Part", { Name = "GFX_Splash", Size = Vector3.new(1.2, 0.1, 1.2), Transparency = 1 }) 
+ Splash.emitter = emitter(Splash.part, { 
+ Rate = 0, Texture = Settings.SparkTexture, Color = ColorSequence.new(rgb(200, 220, 235)), 
+ Size = NumberSequence.new(0.14, 0.04), Transparency = NumberSequence.new(0.3, 1), 
+ Lifetime = NumberRange.new(0.25, 0.5), Speed = NumberRange.new(5, 11), SpreadAngle = Vector2.new(50, 50), 
+ Acceleration = Vector3.new(0, -60, 0), 
+ }) 
+ end 
+ Splash.part.CFrame = CFrame.new(position) 
+ Splash.emitter:Emit(count) 
+end 
+ 
+-- Meminjam suara cipratan bawaan karakter Roblox, jadi tidak perlu ID audio 
+function Splash.play() 
+ local root = body() 
+ local source = root and root:FindFirstChild("Splash") 
+ if not (source and source:IsA("Sound")) then 
+ return 
+ end 
+ if not Splash.audio or Splash.audio.Parent ~= SoundService then 
+ Splash.audio = make("Sound", { Name = "GFX_PuddleStep", Volume = 0.18, SoundId = source.SoundId }, SoundService) 
+ end 
+ Splash.audio.PlaybackSpeed = random:NextNumber(1.2, 1.6) 
+ Splash.audio:Play() 
+end 
+ 
+function Puddles.clear() 
+ for _, puddle in Puddles.cells do 
+ for _, part in puddle.parts or {} do 
+ part:Destroy() 
+ end 
+ end 
+ table.clear(Puddles.cells) 
+ table.clear(Puddles.visible) 
+ Puddles.count = 0 
+end 
+ 
+function Puddles.spawn(center, cx, cz, limit) 
+ local casts = 2 
+ for dx = -4, 4 do 
+ for dz = -4, 4 do 
+ if casts == 0 or Puddles.count >= limit then 
+ return 
+ end 
+ local x, z = cx + dx, cz + dz 
+ local key = cellKey(x, z) 
+ if not Puddles.cells[key] then 
+ casts -= 1 
+ local puddle = { x = x, z = z } 
+ Puddles.cells[key] = puddle 
+ local seeded = Random.new(key + 7) 
+ local point = Vector3.new((x + seeded:NextNumber()) * PUDDLE_CELL, center.Y + 6, (z + seeded:NextNumber()) * PUDDLE_CELL) 
+ local hit = seeded:NextNumber() < 0.55 and cast(point, Vector3.new(0, -24, 0)) 
+ if hit and PuddleMaterials[hit.Material] and hit.Normal.Y > 0.98 
+ and not cast(hit.Position + Vector3.new(0, 0.5, 0), Vector3.new(0, 80, 0)) then 
+ local d = seeded:NextNumber(2.5, 6) 
+ local color = surfaceColor(hit):Lerp(Color3.new(0, 0, 0), 0.5) 
+ puddle.position, puddle.sizes = hit.Position, { d, d * 0.6 } 
+ puddle.offsets = { Vector3.new(0, 0.03, 0), Vector3.new(d * 0.32, 0.02, d * 0.18) } 
+ puddle.parts = {} 
+ for i = 1, 2 do 
+ puddle.parts[i] = newPart("Part", { 
+ Name = "GFX_Puddle", Shape = Enum.PartType.Cylinder, Color = color, Transparency = 1, 
+ Size = Vector3.new(0.05, puddle.sizes[i], puddle.sizes[i]), 
+ CFrame = CFrame.new(hit.Position + puddle.offsets[i]) * CFrame.Angles(0, 0, math.pi / 2), 
+ }) 
+ end 
+ Puddles.count += 1 
+ end 
+ end 
+ end 
+ end 
+end 
+ 
+function Puddles.draw() 
+ local level = Puddles.level 
+ table.clear(Puddles.visible) 
+ for _, puddle in Puddles.cells do 
+ if puddle.parts then 
+ for i, part in puddle.parts do 
+ local size = puddle.sizes[i] * (0.35 + 0.65 * level) 
+ part.Size = Vector3.new(0.05, size, size) 
+ part.Transparency = if level > 0.03 then 1 - 0.62 * math.min(1, level * 1.6) else 1 
+ part.Reflectance = 0.35 * math.min(1, level * 1.5) 
+ end 
+ if level > 0.2 then 
+ table.insert(Puddles.visible, puddle) 
+ end 
+ end 
+ end 
+end 
+ 
+function Puddles.interact(dt, root, feet) 
+ Rings.step += dt 
+ if root then 
+ local velocity = root.AssemblyLinearVelocity 
+ local speed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude 
+ local hit = cast(root.Position + Vector3.new(0, 3, 0), Vector3.new(0, -9, 0)) 
+ if hit and hit.Material == Enum.Material.Water then 
+ if speed > 2 and Rings.step > 0.35 then 
+ Rings.step = 0 
+ local point = Vector3.new(root.Position.X, hit.Position.Y + 0.05, root.Position.Z) 
+ Rings.spawn(point, 2.5 + speed * 0.15, 1.2) 
+ Splash.emit(point, math.floor(speed * 0.4)) 
+ end 
+ elseif feet and speed > 3 and Rings.step > 0.3 then 
+ for _, puddle in Puddles.visible do 
+ local away = feet - puddle.position 
+ if Vector3.new(away.X, 0, away.Z).Magnitude < puddle.sizes[1] / 2 and math.abs(away.Y) < 1.5 then 
+ Rings.step = 0 
+ local point = Vector3.new(feet.X, puddle.position.Y + 0.08, feet.Z) 
+ Rings.spawn(point, 1.8, 0.7) 
+ Splash.emit(point, 6 + math.floor(speed * 0.3)) 
+ Splash.play() 
+ break 
+ end 
+ end 
+ end 
+ end 
+ if World.rain > 0.1 and #Puddles.visible > 0 then 
+ Rings.drop += dt * World.rain * (if isMobile then 4 else 9) 
+ if Rings.drop >= 1 then 
+ Rings.drop = 0 
+ local puddle = Puddles.visible[random:NextInteger(1, #Puddles.visible)] 
+ local angle = random:NextNumber(0, 6.28) 
+ local reach = math.sqrt(random:NextNumber()) * puddle.sizes[1] * 0.35 * Puddles.level 
+ Rings.spawn(puddle.position + Vector3.new(math.cos(angle) * reach, 0.09, math.sin(angle) * reach), 
+ random:NextNumber(0.5, 1.1), 0.6) 
+ end 
+ end 
+end 
+ 
+function Puddles.update(dt, center, root, feet) 
+ if World.rain > 0.15 then 
+ Puddles.level = math.min(1, Puddles.level + World.rain * dt / 25) 
+ else 
+ local day = World.hour > 7 and World.hour < 17 
+ Puddles.level = math.max(0, Puddles.level - dt / (if day then 90 else 240)) -- siang lebih cepat kering 
+ end 
+ World.wetness = Puddles.level 
+ 
+ local limit = if Settings.Puddles then amount("puddles") else 0 
+ if limit == 0 then 
+ if next(Puddles.cells) then 
+ Puddles.clear() 
+ end 
+ return 
+ end 
+ local cx, cz = math.floor(center.X / PUDDLE_CELL), math.floor(center.Z / PUDDLE_CELL) 
+ Puddles.spawn(center, cx, cz, limit) 
+ Puddles.timer += dt 
+ if Puddles.timer > 0.25 then 
+ Puddles.timer = 0 
+ for key, puddle in Puddles.cells do 
+ if (puddle.x - cx) ^ 2 + (puddle.z - cz) ^ 2 > 49 then 
+ if puddle.parts then 
+ for _, part in puddle.parts do 
+ part:Destroy() 
+ end 
+ Puddles.count -= 1 
+ end 
+ Puddles.cells[key] = nil 
+ end 
+ end 
+ Puddles.draw() 
+ end 
+ Puddles.interact(dt, root, feet) 
+end 
+ 
+-- [5] API, CEROBONG, LAVA 
+local FireWords = { fire = true, flame = true, flames = true, campfire = true, bonfire = true, torch = true, api = true, unggun = true, obor = true } 
+local NotFire = { extinguisher = true, hydrant = true, truck = true, station = true, escape = true, alarm = true, exit = true, door = true, axe = true } 
+local LavaWords = { lava = true, magma = true, lahar = true } 
+local ChimneyWords = { chimney = true, cerobong = true } 
+ 
+local Nature = { sources = {}, active = {}, timer = 0 } 
+local Bubbles = { list = {} } 
+ 
+local function words(name) 
+ local set = {} 
+ local spaced = string.gsub(name, "(%l)(%u)", "%1 %2") 
+ for word in string.gmatch(string.lower(spaced), "%a+") do 
+ set[word] = true 
+ end 
+ return set 
+end 
+ 
+local function matches(set, dictionary) 
+ for word in set do 
+ if dictionary[word] then 
+ return true 
+ end 
+ end 
+ return false 
+end 
+ 
+local function excluded(part) 
+ local node = part 
+ while node and node ~= Workspace do 
+ if node:GetAttribute(Settings.IgnoreAttribute) then 
+ return true 
+ end 
+ if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then 
+ return true 
+ end 
+ node = node.Parent 
+ end 
+ return false 
+end 
+ 
+local function classify(instance) 
+ if instance:IsA("Fire") then 
+ local host = instance.Parent 
+ if host and host:IsA("BasePart") and not excluded(host) then 
+ return "fire", host 
+ end 
+ return nil 
+ end 
+ if not instance:IsA("BasePart") or instance == terrain or excluded(instance) 
+ or string.sub(instance.Name, 1, 4) == "GFX_" then 
+ return nil 
+ end 
+ local name = words(instance.Name) 
+ if instance:GetAttribute("GFX_Lava") or instance.Material == Enum.Material.CrackedLava 
+ or (matches(name, LavaWords) and not name.lamp) then 
+ return "lava", instance 
+ end 
+ if instance:GetAttribute("GFX_Chimney") or matches(name, ChimneyWords) then 
+ return "chimney", instance 
+ end 
+ local size = instance.Size 
+ local parentName = words(if instance.Parent then instance.Parent.Name else "") 
+ if instance:GetAttribute("GFX_Fire") 
+ or (matches(name, FireWords) and not matches(name, NotFire) and not matches(parentName, NotFire) 
+ and math.max(size.X, size.Y, size.Z) <= 12) then 
+ return "fire", instance 
+ end 
+ return nil 
+end 
+ 
+function Nature.build(part, kind) 
+ local size, frame = part.Size, part.CFrame 
+ local half = (math.abs(frame.RightVector.Y) * size.X + math.abs(frame.UpVector.Y) * size.Y 
+ + math.abs(frame.LookVector.Y) * size.Z) / 2 
+ local width = math.clamp(math.min(size.X, size.Z), 0.6, 4) 
+ local record = { 
+ kind = kind, part = part, width = width, seed = random:NextNumber(0, 100), check = 0, bubble = 0, 
+ offset = Vector3.new(0, half + (if kind == "lava" then 0.6 else 0.1), 0), 
+ } 
+ local _, yaw = frame:ToOrientation() 
+ local holderSize = if kind == "lava" 
+ then Vector3.new(math.min(size.X, 64), 0.2, math.min(size.Z, 64)) 
+ else Vector3.new(width, 0.2, width) 
+ local holder = newPart("Part", { 
+ Name = "GFX_Holder", Transparency = 1, Size = holderSize, 
+ CFrame = CFrame.new(part.Position + record.offset) * CFrame.Angles(0, yaw, 0), 
+ }) 
+ record.holder = holder 
+ 
+ local smokeColor, smokeRate, smokeSize = rgb(90, 88, 86), 4, width 
+ if kind == "fire" then 
+ if not part:FindFirstChildOfClass("Fire") then 
+ record.fire = make("Fire", { 
+ Size = math.clamp(width * 1.8, 2, 10), Heat = math.clamp(width * 2.5, 4, 12), 
+ Color = rgb(255, 150, 50), SecondaryColor = rgb(150, 40, 0), 
+ }, holder) 
+ end 
+ record.light = make("PointLight", { 
+ Color = rgb(255, 145, 65), Range = math.clamp(width * 8, 12, 28), Brightness = 1.6, Shadows = true, 
+ }, holder) 
+ record.embers = emitter(holder, { 
+ Texture = Settings.SparkTexture, Rate = 7, Lifetime = NumberRange.new(0.8, 2), Speed = NumberRange.new(2, 6), 
+ SpreadAngle = Vector2.new(30, 30), Acceleration = Vector3.new(0, 3, 0), Drag = 1, WindAffectsDrag = true, 
+ Size = NumberSequence.new(0.14, 0), Color = ColorSequence.new(rgb(255, 190, 80), rgb(255, 60, 10)), 
+ LightEmission = 1, LightInfluence = 0, 
+ }) 
+ elseif kind == "lava" then 
+ local area = holderSize.X * holderSize.Z 
+ record.light = make("PointLight", { 
+ Color = rgb(255, 95, 30), Brightness = 1.4, 
+ Range = math.clamp(math.max(holderSize.X, holderSize.Z) * 0.8, 10, 40), 
+ }, holder) 
+ record.embers = emitter(holder, { 
+ Texture = Settings.SparkTexture, Rate = math.clamp(area / 14, 3, 30), Lifetime = NumberRange.new(1, 2.5), 
+ Speed = NumberRange.new(1, 4), SpreadAngle = Vector2.new(25, 25), Acceleration = Vector3.new(0, 2.5, 0), 
+ Drag = 0.8, WindAffectsDrag = true, Size = NumberSequence.new(0.18, 0), 
+ Color = ColorSequence.new(rgb(255, 170, 40), rgb(200, 30, 0)), LightEmission = 1, LightInfluence = 0, 
+ }) 
+ smokeColor, smokeRate, smokeSize = rgb(75, 50, 42), math.clamp(area / 80, 0.6, 6), 2 
+ else 
+ smokeColor, smokeRate = rgb(150, 150, 152), 5 
+ end 
+ 
+ record.smoke = emitter(holder, { 
+ Texture = Settings.SmokeTexture, Rate = smokeRate, Lifetime = NumberRange.new(3.5, 6), Speed = NumberRange.new(2, 3.5), 
+ SpreadAngle = Vector2.new(12, 12), Drag = 0.6, WindAffectsDrag = true, 
+ Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-25, 25), 
+ Size = NumberSequence.new(math.max(0.5, smokeSize * 0.6), math.min(10, smokeSize * 3)), 
+ Transparency = fade(if kind == "lava" then 0.78 else 0.62), Color = ColorSequence.new(smokeColor), 
+ }) 
+ if kind ~= "chimney" then 
+ record.steam = emitter(holder, { 
+ Texture = Settings.SmokeTexture, Rate = 0, Lifetime = NumberRange.new(2, 3.5), Speed = NumberRange.new(3, 5), 
+ SpreadAngle = Vector2.new(20, 20), Drag = 0.5, WindAffectsDrag = true, 
+ Size = NumberSequence.new(1, 5), Transparency = fade(0.65), Color = ColorSequence.new(rgb(225, 228, 232)), 
+ }) 
+ end 
+ return record 
+end 
+ 
+function Bubbles.spawn(position, embers)
