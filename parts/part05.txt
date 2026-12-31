@@ -1,0 +1,330 @@
+n.look), -1, 1)) / step 
+ local speed = (position - Motion.position).Magnitude / step 
+ if speed > 600 then 
+ speed = 0 
+ end 
+ target = math.max(turn - 0.8, 0) * config.TurnAmount + math.max(speed - 22, 0) * config.SpeedAmount 
+ target = math.min(target * config.Strength, preset.MotionBlur) 
+ end 
+ Motion.look, Motion.position = look, position 
+ 
+ local rate = if target > Motion.size then 30 else 14 
+ Motion.size += (target - Motion.size) * Util.damping(rate, dt) 
+ 
+ local blink = if preset.MotionBlur > 0 then Eyes.amount * 10 else 0 
+ local size = math.max(Motion.size, blink) 
+ effect.Size = size 
+ effect.Enabled = size > 0.25 
+end 
+ 
+-- [11e] FIRST PERSON: ayunan kepala, napas, miring, hentakan, dan badan terlihat 
+local BodyParts = {} 
+for _, name in { 
+ "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "UpperTorso", "LowerTorso", 
+ "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", 
+ "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot", 
+} do 
+ BodyParts[name] = true 
+end 
+ 
+local FirstPerson = { 
+ locked = false, previousMode = nil, savedZoom = nil, humanoid = nil, 
+ active = false, phase = 0, weight = 0, roll = 0, dip = 0, dipSpeed = 0, 
+ fallSpeed = 0, airborne = false, kick = 0, baseFov = nil, lastFov = nil, 
+} 
+ 
+function FirstPerson.setLocked(locked) 
+ if FirstPerson.locked == locked then 
+ return 
+ end 
+ FirstPerson.locked = locked 
+ if locked then 
+ FirstPerson.previousMode = player.CameraMode 
+ player.CameraMode = Enum.CameraMode.LockFirstPerson 
+ return 
+ end 
+ player.CameraMode = FirstPerson.previousMode or Enum.CameraMode.Classic 
+ if player.CameraMode == Enum.CameraMode.Classic and not FirstPerson.savedZoom then 
+ FirstPerson.savedZoom = player.CameraMinZoomDistance 
+ player.CameraMinZoomDistance = math.min(12, player.CameraMaxZoomDistance) 
+ task.delay(0.15, function() 
+ player.CameraMinZoomDistance = FirstPerson.savedZoom 
+ FirstPerson.savedZoom = nil 
+ end) 
+ end 
+end 
+ 
+function FirstPerson.release(camera) 
+ FirstPerson.active = false 
+ if FirstPerson.humanoid then 
+ State.restore(FirstPerson.humanoid) 
+ end 
+ if camera and FirstPerson.baseFov then 
+ camera.FieldOfView = FirstPerson.baseFov 
+ end 
+ FirstPerson.baseFov, FirstPerson.lastFov, FirstPerson.kick, FirstPerson.roll = nil, nil, 0, 0 
+end 
+ 
+function FirstPerson.update(dt, camera) 
+ local config = Settings.FirstPerson 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ local head = character and character:FindFirstChild("Head") 
+ if FirstPerson.humanoid ~= humanoid then 
+ if FirstPerson.humanoid then 
+ State.restore(FirstPerson.humanoid) 
+ end 
+ FirstPerson.humanoid = humanoid 
+ end 
+ 
+ local inside = head ~= nil and (camera.CFrame.Position - head.Position).Magnitude < 2.2 
+ if not (config.Enabled and inside and humanoid and root) then 
+ FirstPerson.release(camera) 
+ return 
+ end 
+ 
+ FirstPerson.active = true 
+ local step = math.min(dt, 1 / 30) 
+ local velocity = root.AssemblyLinearVelocity 
+ local flat = Vector3.new(velocity.X, 0, velocity.Z) 
+ local speed = flat.Magnitude 
+ local grounded = humanoid.FloorMaterial ~= Enum.Material.Air 
+ 
+ if grounded and FirstPerson.airborne then 
+ FirstPerson.dipSpeed = -math.clamp(FirstPerson.fallSpeed / 90, 0, 1) * config.LandingImpact 
+ end 
+ FirstPerson.airborne = not grounded 
+ FirstPerson.fallSpeed = if grounded then 0 else math.max(-velocity.Y, 0) 
+ FirstPerson.dipSpeed += (-FirstPerson.dip * 120 - FirstPerson.dipSpeed * 16) * step 
+ FirstPerson.dip += FirstPerson.dipSpeed * step 
+ 
+ local walking = grounded and speed > 1.5 
+ if walking then 
+ FirstPerson.phase += dt * speed * 0.55 
+ end 
+ local goal = if walking then math.clamp(speed / 16, 0.4, 1.6) else 0 
+ FirstPerson.weight += (goal - FirstPerson.weight) * Util.damping(8, dt) 
+ local bobX = math.cos(FirstPerson.phase) * config.BobSide * FirstPerson.weight 
+ local bobY = math.sin(FirstPerson.phase * 2) * config.BobHeight * FirstPerson.weight 
+ local breath = math.sin(Body.breathPhase) * config.Breathing * (1 + 2.5 * Body.exertion) 
+ State.set(humanoid, "CameraOffset", 
+ Vector3.new(bobX, bobY + breath + FirstPerson.dip, -config.ForwardOffset)) 
+ 
+ local sideways = root.CFrame:VectorToObjectSpace(flat).X 
+ local lean = -math.clamp(sideways / 16, -1, 1) * math.rad(config.StrafeTilt) 
+ + math.sin(FirstPerson.phase) * math.rad(0.25) * FirstPerson.weight 
+ FirstPerson.roll += (lean - FirstPerson.roll) * Util.damping(9, dt) 
+ camera.CFrame *= CFrame.Angles(0, 0, FirstPerson.roll) 
+ 
+ if not FirstPerson.lastFov or math.abs(camera.FieldOfView - FirstPerson.lastFov) > 0.05 then 
+ FirstPerson.baseFov = camera.FieldOfView 
+ end 
+ local sprint = math.clamp((speed - 17) / 14, 0, 1) 
+ local fall = math.clamp((-velocity.Y - 40) / 80, 0, 1) 
+ FirstPerson.kick += (math.max(sprint, fall) * config.FovKick - FirstPerson.kick) * Util.damping(6, dt) 
+ camera.FieldOfView = FirstPerson.baseFov + FirstPerson.kick 
+ FirstPerson.lastFov = camera.FieldOfView 
+ 
+ if config.ShowBody then 
+ for _, part in character:GetChildren() do 
+ if BodyParts[part.Name] and part:IsA("BasePart") then 
+ part.LocalTransparencyModifier = 0 
+ end 
+ end 
+ end 
+end 
+ 
+-- [11f] LEAN: badan condong karena inersia (berlari, mengerem, berbelok) 
+local Lean = { joint = nil, base = nil, last = nil, pitch = 0, roll = 0, forward = 0, surge = 0, conflicts = 0 } 
+ 
+local function sameCFrame(a, b) 
+ return (a.Position - b.Position).Magnitude < 1e-3 
+ and a.LookVector:Dot(b.LookVector) > 0.99999 
+ and a.UpVector:Dot(b.UpVector) > 0.99999 
+end 
+ 
+function Lean.find(character) 
+ local torso = character:FindFirstChild("LowerTorso") 
+ local joint = torso and torso:FindFirstChild("Root") 
+ if not joint then 
+ local root = character:FindFirstChild("HumanoidRootPart") 
+ joint = root and root:FindFirstChild("RootJoint") 
+ end 
+ return if joint and joint:IsA("Motor6D") then joint else nil 
+end 
+ 
+function Lean.release() 
+ if Lean.joint then 
+ State.restore(Lean.joint) 
+ end 
+ Lean.joint, Lean.base, Lean.last = nil, nil, nil 
+ Lean.pitch, Lean.roll, Lean.forward, Lean.surge, Lean.conflicts = 0, 0, 0, 0, 0 
+end 
+ 
+function Lean.update(dt, preset) 
+ local config = Settings.Physics 
+ local character, humanoid, root = Body.character, Body.humanoid, Body.root 
+ if not (config.BodyLean and preset.Physics and humanoid and root) then 
+ Lean.release() 
+ return 
+ end 
+ local joint = Lean.find(character) 
+ if joint ~= Lean.joint then 
+ Lean.release() 
+ Lean.joint, Lean.base = joint, joint and joint.C0 
+ end 
+ if not joint then 
+ return 
+ end 
+ if Lean.last and not sameCFrame(joint.C0, Lean.last) then 
+ Lean.base, Lean.last = joint.C0, nil 
+ Lean.conflicts += 1 
+ State.originals[joint] = nil 
+ end 
+ if Lean.conflicts > 2 then 
+ return 
+ end 
+ 
+ local limit = math.rad(config.LeanDegrees) * (if FirstPerson.active then 0.3 else 1) 
+ local velocity = root.CFrame:VectorToObjectSpace(Body.velocity) 
+ local forward = -velocity.Z 
+ local change = (forward - Lean.forward) / math.max(dt, 1 / 240) 
+ Lean.forward = forward 
+ Lean.surge += (change - Lean.surge) * Util.damping(6, dt) 
+ 
+ local pitch, roll = 0, 0 
+ if Body.grounded and not humanoid.Sit and humanoid.Health > 0 then 
+ pitch = -math.clamp(forward / 40 + Lean.surge / 200, -1, 1) * limit 
+ roll = math.clamp(root.AssemblyAngularVelocity.Y * Body.speed / 90 - velocity.X / 32, -1, 1) * limit 
+ end 
+ Lean.pitch += (pitch - Lean.pitch) * Util.damping(8, dt) 
+ Lean.roll += (roll - Lean.roll) * Util.damping(8, dt) 
+ Lean.last = CFrame.Angles(Lean.pitch, 0, Lean.roll) * Lean.base 
+ State.set(joint, "C0", Lean.last) 
+end 
+ 
+-- [11g] PARTIKEL: kolam emitter dan cipratan hujan di permukaan 
+local function hiddenPart(name, size) 
+ return make("Part", { 
+ Name = name, Size = size or Vector3.new(1, 1, 1), Anchored = true, Transparency = 1, 
+ CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, 
+ }, nil) 
+end 
+ 
+local function newPool(name, count) 
+ local part, slots = hiddenPart(name), {} 
+ for index = 1, count do 
+ local attachment = make("Attachment", {}, part) 
+ local emitter = make("ParticleEmitter", { 
+ Texture = Settings.Physics.SoftTexture, Enabled = false, Rate = 0, 
+ EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(55, 55), 
+ Rotation = NumberRange.new(0, 360), Drag = 3, LightInfluence = 1, LightEmission = 0, 
+ }, attachment) 
+ slots[index] = { attachment = attachment, emitter = emitter } 
+ end 
+ return { part = part, slots = slots, cursor = 1 } 
+end 
+ 
+local function poolFor(owner, name, count, camera) 
+ local pool = owner.pool 
+ if pool and pool.part.Parent ~= camera and not pcall(writeProperty, pool.part, "Parent", camera) then 
+ pool = nil 
+ end 
+ if not pool then 
+ pool = newPool(name, count) 
+ pool.part.Parent = camera 
+ owner.pool = pool 
+ end 
+ return pool 
+end 
+ 
+local function burst(pool, position, color, amount, size, speed, lifetime, gravity) 
+ local slot = pool.slots[pool.cursor] 
+ pool.cursor = pool.cursor % #pool.slots + 1 
+ slot.attachment.WorldPosition = position 
+ local emitter = slot.emitter 
+ emitter.Color = ColorSequence.new(color) 
+ emitter.Size = NumberSequence.new(size, size * 2) 
+ emitter.Transparency = NumberSequence.new(0.45, 1) 
+ emitter.Speed = NumberRange.new(speed * 0.5, speed) 
+ emitter.Lifetime = NumberRange.new(lifetime * 0.6, lifetime) 
+ emitter.Acceleration = Vector3.new(0, gravity, 0) 
+ emitter:Emit(math.ceil(amount)) 
+end 
+ 
+local Splash = { pool = nil, budget = 0, params = RaycastParams.new() } 
+Splash.params.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+function Splash.destroy() 
+ if Splash.pool then 
+ Splash.pool.part:Destroy() 
+ Splash.pool = nil 
+ end 
+end 
+ 
+function Splash.rain(dt, preset, camera) 
+ local intensity = Weather.current.rain * (1 - Probe.enclosure) 
+ if preset.Splashes <= 0 or intensity < 0.05 or Water.underwater then 
+ return 
+ end 
+ local pool = poolFor(Splash, "GFX_RainSplashes", 24, camera) 
+ local focus = camera.Focus.Position 
+ pool.part.CFrame = CFrame.new(focus) 
+ Splash.budget = math.min(Splash.budget + dt * preset.Splashes * intensity, 8) 
+ Splash.params.FilterDescendantsInstances = Util.ignoreList() 
+ while Splash.budget >= 1 do 
+ Splash.budget -= 1 
+ local angle, radius = math.random() * math.pi * 2, 28 * math.sqrt(math.random()) 
+ local origin = focus + Vector3.new(math.cos(angle) * radius, 25, math.sin(angle) * radius) 
+ local hit = Workspace:Raycast(origin, Vector3.new(0, -60, 0), Splash.params) 
+ if hit and hit.Instance.Transparency < 0.9 then 
+ burst(pool, hit.Position + Vector3.new(0, 0.05, 0), rgb(205, 218, 235), 4, 0.07, 6, 0.3, -30) 
+ end 
+ end 
+end 
+ 
+-- [11h] LANGKAH: debu, cipratan genangan, dan jejak kaki sesuai material 
+local Dusty, Printable = {}, {} 
+for _, material in { 
+ Enum.Material.Sand, Enum.Material.Ground, Enum.Material.Snow, 
+ Enum.Material.Salt, Enum.Material.Sandstone, 
+} do 
+ Dusty[material] = true 
+end 
+for _, material in { Enum.Material.Sand, Enum.Material.Ground, Enum.Material.Snow, Enum.Material.Mud } do 
+ Printable[material] = true 
+end 
+ 
+local Steps = { pool = nil, marks = {}, travel = 0, side = 1, params = RaycastParams.new() } 
+Steps.params.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+local function surfaceColor(hit) 
+ if not hit.Instance:IsA("Terrain") then 
+ return hit.Instance.Color 
+ end 
+ local ok, color = pcall(terrain.GetMaterialColor, terrain, hit.Material) 
+ return if ok then color else rgb(140, 125, 100) 
+end 
+ 
+function Steps.clear() 
+ for _, mark in Steps.marks do 
+ mark.part:Destroy() 
+ end 
+ table.clear(Steps.marks) 
+ if Steps.pool then 
+ Steps.pool.part:Destroy() 
+ Steps.pool = nil 
+ end 
+end 
+ 
+function Steps.fade() 
+ local now = os.clock() 
+ for index = #Steps.marks, 1, -1 do 
+ local mark = Steps.marks[index] 
+ local age = now - mark.born 
+ if age > 10 then 
+ mark.part:Destroy() 
+ table.remove(Steps.marks, index) 
+ elseif age > 6 then 
+ mark.part.Transpa
