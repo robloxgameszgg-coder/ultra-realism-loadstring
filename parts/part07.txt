@@ -1,0 +1,368 @@
+, 10)) 
+ 
+ State.set(objects.sunRays, "Enabled", preset.SunRays) 
+ local rays = s.sunRays * w.sunRays * preset.Rays * (1 - 0.8 * inside) * (1 + Sun.facing * 1.2) 
+ State.set(objects.sunRays, "Intensity", math.clamp(rays, 0, 0.4)) 
+ State.set(objects.sunRays, "Spread", 0.65 + Sun.facing * 0.3) 
+ 
+ State.set(objects.bloom, "Enabled", true) 
+ State.set(objects.bloom, "Size", preset.BloomSize) 
+ State.set(objects.bloom, "Intensity", s.bloom * preset.BloomScale * (1 + Sun.glare * 0.5)) 
+ State.set(objects.bloom, "Threshold", s.threshold) 
+ 
+ local tint = s.tint 
+ local saturation = s.saturation + w.saturation + look.Saturation 
+ local contrast = s.contrast + w.contrast + look.Contrast 
+ if Water.underwater then 
+ tint = rgb(110, 185, 210) 
+ saturation -= 0.08 
+ contrast += 0.04 
+ end 
+ State.set(objects.color, "Enabled", true) 
+ State.set(objects.color, "TintColor", tint) 
+ State.set(objects.color, "Saturation", saturation) 
+ State.set(objects.color, "Contrast", contrast) 
+ State.set(objects.grading, "Enabled", true) 
+ State.set(objects.grading, "TonemapperPreset", Enum.TonemapperPreset.Default) 
+ 
+ State.set(objects.sky, "SunAngularSize", 11) 
+ State.set(objects.sky, "StarCount", 5000) 
+ local clouds = if preset.Clouds then Effects.ensure("clouds", "Clouds", terrain) else objects.clouds 
+ if clouds then 
+ if preset.Clouds then 
+ State.set(clouds, "Enabled", true) 
+ State.set(clouds, "Cover", w.cover) 
+ State.set(clouds, "Density", w.cloudDensity) 
+ State.set(clouds, "Color", w.cloudColor) 
+ elseif State.created[clouds] then 
+ State.set(clouds, "Enabled", false) 
+ else 
+ State.restore(clouds) 
+ end 
+ end 
+ 
+ Water.apply(preset, w) 
+ if Settings.Weather.ControlWind and not (preset.Physics and Settings.Physics.WindGusts) then 
+ State.set(Workspace, "GlobalWind", w.wind) 
+ end 
+end 
+ 
+-- [13] FOCUS: Depth of Field dinamis mengikuti kursor / tengah layar 
+local Focus = { distance = 60, target = 60, timer = 0, params = RaycastParams.new() } 
+Focus.params.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+function Focus.measure(camera) 
+ local config = Settings.DepthOfField 
+ local point = camera.ViewportSize / 2 
+ if config.FollowCursor and UserInputService.MouseEnabled then 
+ point = UserInputService:GetMouseLocation() 
+ end 
+ local ray = camera:ViewportPointToRay(point.X, point.Y) 
+ Focus.params.FilterDescendantsInstances = Util.ignoreList() 
+ for _ = 1, 4 do 
+ local result = Workspace:Spherecast(ray.Origin, 0.4, ray.Direction * config.MaxDistance, Focus.params) 
+ if not result then 
+ break 
+ end 
+ if result.Instance.Transparency < 0.75 then 
+ return (result.Position - ray.Origin).Magnitude 
+ end 
+ Focus.params:AddToFilter(result.Instance) 
+ end 
+ return config.MaxDistance 
+end 
+ 
+function Focus.update(dt, preset, camera) 
+ local dof = Effects.objects.dof 
+ local config = Settings.DepthOfField 
+ local strength = if config.Enabled then preset.DofStrength else 0 
+ State.set(dof, "Enabled", strength > 0) 
+ if strength <= 0 then 
+ return 
+ end 
+ 
+ Focus.timer += dt 
+ if Focus.timer >= 1 / 20 then 
+ Focus.timer = 0 
+ Focus.target = Focus.measure(camera) 
+ end 
+ Focus.distance += (Focus.target - Focus.distance) * Util.damping(config.Response, dt) 
+ 
+ local distance = Focus.distance 
+ local firstPerson = false 
+ local character = player.Character 
+ local head = character and character:FindFirstChild("Head") 
+ if head then 
+ local toHead = (head.Position - camera.CFrame.Position).Magnitude 
+ firstPerson = toHead < 2.2 
+ if not firstPerson and toHead < 60 then 
+ distance = math.max(distance, toHead) 
+ end 
+ end 
+ 
+ State.set(dof, "FocusDistance", distance) 
+ State.set(dof, "InFocusRadius", math.clamp(10 + distance * 0.5, 10, 250)) 
+ State.set(dof, "FarIntensity", config.FarBlur * strength) 
+ State.set(dof, "NearIntensity", if firstPerson then config.NearBlur * strength else 0) 
+end 
+ 
+-- [14] QUALITY: deteksi perangkat dan penyesuaian otomatis berdasarkan FPS 
+local Quality = { 
+ mode = "Auto", level = 3, fps = 60, 
+ frames = 0, time = 0, warmup = 8, 
+ lowWindows = 0, goodTime = 0, failures = table.create(#PresetOrder, 0), 
+ trial = nil, locked = false, focused = true, 
+} 
+ 
+function Quality.detect() 
+ local ok, saved = pcall(function() 
+ return UserSettings():GetService("UserGameSettings").SavedQualityLevel.Value 
+ end) 
+ if ok and saved > 0 then 
+ return if saved <= 3 then 1 elseif saved <= 6 then 2 elseif saved <= 8 then 3 else 4 
+ end 
+ if GuiService:IsTenFootInterface() then 
+ return 3 
+ end 
+ if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then 
+ return 2 
+ end 
+ return 3 
+end 
+ 
+function Quality.setMode(mode) 
+ Quality.mode = if Presets[mode] then mode else "Auto" 
+ Quality.level = table.find(PresetOrder, mode) or Quality.detect() 
+ Quality.lowWindows, Quality.goodTime, Quality.trial, Quality.locked = 0, 0, nil, false 
+ Quality.failures = table.create(#PresetOrder, 0) 
+end 
+ 
+function Quality.preset() 
+ return Presets[PresetOrder[Quality.level]] 
+end 
+ 
+function Quality.sample(dt) 
+ Quality.frames += 1 
+ Quality.time += dt 
+ local window = Settings.Auto.SampleSeconds 
+ if Quality.time < window then 
+ return 
+ end 
+ local fps = Quality.frames / Quality.time 
+ Quality.fps = fps 
+ Quality.frames, Quality.time = 0, 0 
+ 
+ if Quality.warmup > 0 then 
+ Quality.warmup -= window 
+ return 
+ end 
+ if Quality.mode ~= "Auto" or not Quality.focused then 
+ return 
+ end 
+ 
+ if Quality.trial then 
+ if fps < Quality.trial * 1.1 and fps >= 27 then 
+ Quality.level += 1 
+ Quality.locked = true 
+ end 
+ Quality.trial = nil 
+ return 
+ end 
+ 
+ local auto = Settings.Auto 
+ if fps < auto.DownBelowFPS and Quality.level > 1 and not Quality.locked then 
+ Quality.goodTime = 0 
+ Quality.lowWindows += 1 
+ if Quality.lowWindows >= 2 then 
+ Quality.failures[Quality.level] += 1 
+ Quality.level -= 1 
+ Quality.trial = fps 
+ Quality.lowWindows = 0 
+ end 
+ elseif fps >= auto.UpAboveFPS and Quality.level < #PresetOrder and Quality.failures[Quality.level + 1] < 2 then 
+ Quality.lowWindows = 0 
+ Quality.goodTime += window 
+ if Quality.goodTime >= auto.UpAfterSeconds then 
+ Quality.level += 1 
+ Quality.goodTime = 0 
+ end 
+ else 
+ Quality.lowWindows, Quality.goodTime = 0, 0 
+ end 
+end 
+ 
+-- [15] CONTROLLER: nyala, mati, dan loop utama 
+local Controller = { enabled = false } 
+ 
+function Controller.enable() 
+ Controller.enabled = true 
+ Environment.lastPreset = nil 
+ Effects.init() 
+end 
+ 
+function Controller.disable() 
+ Controller.enabled = false 
+ Surfaces.setActive(false) 
+ Shadows.setActive(false) 
+ Glow.clear() 
+ FirstPerson.release(Workspace.CurrentCamera) 
+ FirstPerson.setLocked(false) 
+ Eyes.reset() 
+ Rain.destroy() 
+ Lean.release() 
+ Steps.clear() 
+ Splash.destroy() 
+ Breath.release() 
+ Life.destroy() 
+ Shake.power, Shake.thunder = 0, nil 
+ Lighting:SetAttribute("GFX_Enabled", false) 
+ State.restoreAll() 
+ Effects.detach() 
+end 
+ 
+-- Setiap modul dijalankan terpisah: satu yang gagal tidak mematikan yang lain 
+local failed = {} 
+local function safely(name, callback, ...) 
+ local ok, message = pcall(callback, ...) 
+ if not ok and not failed[name] then 
+ failed[name] = tostring(message) 
+ warn("[GFX] " .. name .. ": " .. failed[name]) 
+ end 
+end 
+ 
+function Controller.step(dt) 
+ Quality.sample(dt) 
+ if not Controller.enabled then 
+ return 
+ end 
+ local camera = Workspace.CurrentCamera 
+ if not camera then 
+ return 
+ end 
+ local preset = Quality.preset() 
+ 
+ DayNight.advance(dt) 
+ Weather.update(dt) 
+ safely("Body", Body.update, dt) 
+ safely("Probe", Probe.update, dt, preset, camera.Focus.Position) 
+ safely("Surfaces", Surfaces.setActive, Settings.Surfaces.Enabled and preset.Surfaces) 
+ safely("Shadows", Shadows.setActive, Settings.Shadows.AllObjects and preset.AllShadows) 
+ if (preset.AllShadows or preset.NeonLights > 0) and not Surfaces.started then 
+ safely("Scan", Surfaces.start) 
+ end 
+ safely("FirstPerson", FirstPerson.update, dt, camera) 
+ safely("Lean", Lean.update, dt, preset) 
+ safely("Shake", Shake.update, dt, preset, camera) 
+ safely("Sun", Sun.update, dt, camera) 
+ 
+ Environment.timer += dt 
+ if preset ~= Environment.lastPreset or Environment.timer >= 1 / preset.UpdateHz then 
+ Environment.timer = 0 
+ Environment.lastPreset = preset 
+ Water.underwater = Settings.Water.UnderwaterEffect and Water.isUnder(camera.CFrame.Position) 
+ safely("Lighting", Environment.apply, preset) 
+ end 
+ 
+ State.set(Effects.objects.color, "Brightness", Weather.flash * 0.16) 
+ safely("DepthOfField", Focus.update, dt, preset, camera) 
+ safely("Kedipan", Eyes.update, dt) 
+ safely("MotionBlur", Motion.update, dt, preset, camera) 
+ safely("Rain", Rain.update, preset, camera) 
+ safely("Splashes", Splash.rain, dt, preset, camera) 
+ safely("Steps", Steps.update, dt, preset, camera) 
+ safely("Breath", Breath.update, preset) 
+ safely("Life", Life.update, preset, camera) 
+ safely("Wind", Wind.update, dt, preset) 
+ safely("Acoustics", Acoustics.update, preset) 
+ safely("Lights", Glow.update, dt, preset, camera.CFrame.Position) 
+ safely("Scan", Surfaces.step) 
+ 
+ Lighting:SetAttribute("GFX_Enabled", true) 
+ Lighting:SetAttribute("GFX_Preset", PresetOrder[Quality.level]) 
+ Lighting:SetAttribute("GFX_Rain", Weather.current.rain) 
+ Lighting:SetAttribute("GFX_Enclosure", Probe.enclosure) 
+ Lighting:SetAttribute("GFX_Underwater", Water.underwater == true) 
+ Lighting:SetAttribute("GFX_Flash", Weather.flash > 0.5) 
+ Lighting:SetAttribute("GFX_Snow", Weather.current.snow) 
+ Lighting:SetAttribute("GFX_Cover", Weather.current.cover) 
+end 
+ 
+-- On-screen graphics controls removed; visual overlays remain.
+-- [17] BOOT 
+-- LocalScript tidak boleh menulis LightingStyle, jadi hanya diperiksa dan diingatkan 
+local function lightingWarning() 
+ local okStyle, style = pcall(readProperty, Lighting, "LightingStyle") 
+ local okPriority, priority = pcall(readProperty, Lighting, "PrioritizeLightingQuality") 
+ if (okStyle and style ~= Enum.LightingStyle.Realistic) or (okPriority and priority == false) then 
+ return "Studio: set Lighting.LightingStyle = Realistic dan PrioritizeLightingQuality = true" 
+ end 
+ return nil 
+end 
+ 
+Weather.set(Settings.Weather.Start, true) 
+Weather.scheduleAuto() 
+Quality.setMode(Settings.Preset) 
+ 
+local function weatherFromServer() 
+ local name = Workspace:GetAttribute("GFX_Weather") 
+ if type(name) == "string" and name ~= Weather.name then 
+ Weather.set(name) 
+ end 
+end 
+local function clockFromServer() 
+ local clock = Workspace:GetAttribute("GFX_ClockTime") 
+ if type(clock) == "number" then 
+ DayNight.setClock(clock) 
+ end 
+end 
+Workspace:GetAttributeChangedSignal("GFX_Weather"):Connect(weatherFromServer) 
+Workspace:GetAttributeChangedSignal("GFX_ClockTime"):Connect(clockFromServer) 
+weatherFromServer() 
+clockFromServer() 
+ 
+UserInputService.InputBegan:Connect(function(input, processed) 
+ if not processed and Controller.enabled and input.KeyCode == Settings.FirstPerson.ToggleKey then 
+ FirstPerson.setLocked(not FirstPerson.locked) 
+ end 
+end) 
+ 
+-- Ledakan di dekat pemain mengguncang kamera 
+Workspace.DescendantAdded:Connect(function(instance) 
+ if Controller.enabled and instance:IsA("Explosion") then 
+ Shake.explosion(instance.Position) 
+ end 
+end) 
+ 
+UserInputService.WindowFocused:Connect(function() 
+ Quality.focused = true 
+ Quality.frames, Quality.time = 0, 0 
+end) 
+UserInputService.WindowFocusReleased:Connect(function() 
+ Quality.focused = false 
+end) 
+ 
+local warning = lightingWarning() 
+if warning then 
+ warn("[GFX] " .. warning) 
+end 
+ 
+if Settings.Enabled then 
+ safely("Boot", Controller.enable) 
+ if Settings.FirstPerson.StartLocked then 
+ FirstPerson.setLocked(true) 
+ end 
+end 
+ 
+local reported = {} 
+RunService:BindToRenderStep("GFX_UltraRealism", Enum.RenderPriority.Camera.Value + 1, function(dt) 
+ local ok, message = pcall(Controller.step, dt) 
+ if not ok and not reported[message] then 
+ reported[message] = true 
+ failed.Loop = failed.Loop or tostring(message) 
+ warn("[GFX] " .. tostring(message)) 
+ end 
+end) 
+ 
+ 
+print("[GFX] Ultra Realism aktif, preset " .. PresetOrder[Quality.level]) 
+end) -- akhir BA
