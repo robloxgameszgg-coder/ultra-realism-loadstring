@@ -1,0 +1,382 @@
+GIAN 1 / 4 : GRAFIK 
+ 
+-- ==================== BAGIAN 2 / 4 : DUNIA NYATA ==================== 
+task.spawn(function() 
+-- [0] SETTINGS 
+local Settings = { 
+ Enabled = true, 
+ Materials = { Enabled = true, MaxParts = 8000, MinSize = 2 }, 
+ Shafts = { Enabled = true }, -- berkas cahaya dari jendela dan sela daun 
+ Torch = { Mode = "Auto", Key = Enum.KeyCode.F }, -- "Auto" | "On" | "Off" 
+ Sound = { 
+ Occlusion = true, -- suara di balik dinding atau di bawah air teredam 
+ Footsteps = true, -- warna bunyi langkah mengikuti lantai 
+ Rain = "", 
+ Wind = "", 
+ Birds = "", 
+ Crickets = "", 
+ Thunder = "", 
+ Volume = 0.6, 
+ }, 
+ Life = { Birds = true, Butterflies = true, Leaves = true, Foliage = true, Wetness = true }, 
+ Movement = { Enabled = true }, -- momentum, tanjakan, lumpur, air, kelelahan 
+ Lens = true, -- tetesan hujan di lensa saat first person 
+ IgnoreAttribute = "NoGraphicsFX", 
+} 
+ 
+-- [1] SERVICES DAN UTILITAS 
+local Players = game:GetService("Players") 
+local Lighting = game:GetService("Lighting") 
+local Workspace = game:GetService("Workspace") 
+local RunService = game:GetService("RunService") 
+local SoundService = game:GetService("SoundService") 
+local UserInputService = game:GetService("UserInputService") 
+ 
+local player = Players.LocalPlayer 
+local rgb = Color3.fromRGB 
+local isMobile = false -- maximum visual budgets on all devices 
+ 
+-- Jumlah efek per tingkat: Low, Medium, High, Ultra, Ultra Hyper, Infinity, Dunia Nyata 
+local Ranks = { Low = 1, Medium = 2, High = 3, Ultra = 4, Hyper = 5, Infinity = 6, Reality = 7, Nyata = 8, Semesta = 9 } 
+local Budget = { 
+ shafts = { 0, 2, 3, 5, 7, 9, 12, 14, 16 }, 
+ birds = { 0, 3, 4, 6, 8, 10, 14, 18, 22 }, 
+ butterflies = { 0, 2, 2, 3, 5, 6, 8, 10, 12 }, 
+ leaves = { 0, 6, 8, 14, 20, 28, 40, 50, 60 }, 
+ foliage = { 0, 40, 60, 100, 150, 200, 260, 320, 380 }, 
+} 
+ 
+local World = { 
+ enabled = true, rank = 5, rain = 0, enclosure = 0, 
+ underwater = false, flash = false, hour = 14, time = 0, 
+} 
+ 
+local function amount(kind) 
+ local value = Budget[kind][World.rank] 
+ return if isMobile then math.floor(value * 0.5) else value 
+end 
+ 
+local function make(className, properties, parent) 
+ local instance = Instance.new(className) 
+ for property, value in properties do 
+ instance[property] = value 
+ end 
+ instance.Parent = parent 
+ return instance 
+end 
+ 
+-- Part hiasan: tidak bertabrakan, tidak kena raycast, tidak disimpan server 
+local function visualPart(name, size, extra) 
+ local part = make("Part", { 
+ Name = name, Size = size, Anchored = true, CanCollide = false, CanQuery = false, 
+ CanTouch = false, CastShadow = false, Material = Enum.Material.SmoothPlastic, 
+ }, nil) 
+ for property, value in extra do 
+ part[property] = value 
+ end 
+ return part 
+end 
+ 
+local function damping(rate, dt) 
+ return 1 - math.exp(-rate * dt) 
+end 
+ 
+local function writeProperty(instance, property, value) 
+ instance[property] = value 
+end 
+ 
+-- Nilai asli disimpan supaya semua perubahan bisa dibatalkan 
+local originals = {} 
+ 
+local function change(instance, property, value) 
+ local record = originals[instance] 
+ if not record then 
+ record = {} 
+ originals[instance] = record 
+ end 
+ if not record[property] then 
+ record[property] = { instance[property] } 
+ end 
+ instance[property] = value 
+end 
+ 
+local function restore(instance) 
+ local record = originals[instance] 
+ if record then 
+ for property, box in record do 
+ pcall(writeProperty, instance, property, box[1]) 
+ end 
+ originals[instance] = nil 
+ end 
+end 
+ 
+local rayParams = RaycastParams.new() 
+rayParams.FilterType = Enum.RaycastFilterType.Exclude 
+ 
+local function ignoreList() 
+ local list = { Workspace.CurrentCamera } 
+ if player.Character then 
+ table.insert(list, player.Character) 
+ end 
+ return list 
+end 
+ 
+local function cast(origin, direction) 
+ rayParams.FilterDescendantsInstances = ignoreList() 
+ return Workspace:Raycast(origin, direction, rayParams) 
+end 
+ 
+-- Sinar matahari menembus kaca (part transparan) tetapi tidak menembus dinding 
+local function sunReaches(origin, sun) 
+ local list = ignoreList() 
+ for _ = 1, 4 do 
+ rayParams.FilterDescendantsInstances = list 
+ local hit = Workspace:Raycast(origin, sun * 200, rayParams) 
+ if not hit then 
+ return true 
+ end 
+ if hit.Instance:IsA("Terrain") or hit.Instance.Transparency < 0.4 then 
+ return false 
+ end 
+ table.insert(list, hit.Instance) 
+ end 
+ return false 
+end 
+ 
+local function wordSet(text) 
+ local set = {} 
+ for word in string.gmatch(text, "%a+") do 
+ set[word] = true 
+ end 
+ return set 
+end 
+ 
+-- Cocokkan kata utuh pada nama objek atau induknya ("WoodFloor" -> wood, floor) 
+local function hasWord(instance, dictionary, ownNameOnly) 
+ local parent = instance.Parent 
+ local names = { instance.Name } 
+ if not ownNameOnly and parent and parent ~= Workspace then 
+ table.insert(names, parent.Name) 
+ end 
+ for _, name in names do 
+ local spaced = string.gsub(name, "(%l)(%u)", "%1 %2") 
+ for word in string.gmatch(string.lower(spaced), "%a+") do 
+ if dictionary[word] then 
+ return dictionary[word] 
+ end 
+ end 
+ end 
+ return nil 
+end 
+ 
+-- [2] TEKSTUR HD: ganti plastik polos dengan material PBR bawaan Roblox 
+local NameHints = {} 
+for material, names in { 
+ [Enum.Material.Wood] = "kayu wood wooden batang trunk log", 
+ [Enum.Material.WoodPlanks] = "papan plank planks", 
+ [Enum.Material.Brick] = "bata brick bricks", 
+ [Enum.Material.Asphalt] = "jalan aspal road street", 
+ [Enum.Material.Pavement] = "trotoar sidewalk pavement", 
+ [Enum.Material.Grass] = "rumput grass lawn", 
+ [Enum.Material.LeafyGrass] = "daun leaf leaves foliage bush semak", 
+ [Enum.Material.Slate] = "batu stone", 
+ [Enum.Material.Rock] = "rock rocks boulder", 
+ [Enum.Material.Sand] = "pasir sand", 
+ [Enum.Material.Ground] = "tanah dirt soil", 
+ [Enum.Material.Metal] = "besi metal steel iron", 
+ [Enum.Material.Concrete] = "beton concrete", 
+ [Enum.Material.Fabric] = "kain fabric cloth sofa", 
+ [Enum.Material.CeramicTiles] = "keramik ubin tile tiles", 
+ [Enum.Material.CrackedLava] = "lava magma lahar", 
+} do 
+ for word in string.gmatch(names, "%a+") do 
+ NameHints[word] = material 
+ end 
+end 
+ 
+local function materialByColor(part) 
+ local hue, saturation, value = part.Color:ToHSV() 
+ local size = part.Size 
+ local flat = size.Y < math.min(size.X, size.Z) * 0.5 
+ if saturation > 0.8 and value > 0.6 then 
+ return nil -- warna mencolok biasanya disengaja 
+ end 
+ if saturation < 0.12 then 
+ if value < 0.25 then 
+ return nil 
+ elseif value < 0.45 then 
+ return if flat then Enum.Material.Asphalt else Enum.Material.Slate 
+ elseif value < 0.8 then 
+ return Enum.Material.Concrete 
+ end 
+ return Enum.Material.Plaster 
+ end 
+ if hue > 0.2 and hue < 0.45 then 
+ return if flat then Enum.Material.Grass else Enum.Material.LeafyGrass 
+ elseif hue >= 0.04 and hue <= 0.11 and value < 0.7 then 
+ return if flat then Enum.Material.WoodPlanks else Enum.Material.Wood 
+ elseif (hue < 0.04 or hue > 0.96) and value < 0.75 then 
+ return Enum.Material.Brick 
+ elseif hue > 0.11 and hue < 0.17 then 
+ return if flat then Enum.Material.Sand else Enum.Material.Sandstone 
+ end 
+ return nil 
+end 
+ 
+local Materials = { active = false, count = 0, touched = {} } 
+ 
+function Materials.eligible(part) 
+ local material = part.Material 
+ if material ~= Enum.Material.Plastic and material ~= Enum.Material.SmoothPlastic then 
+ return false 
+ end 
+ if not part.Anchored or part.Transparency > 0.1 or part:GetAttribute(Settings.IgnoreAttribute) then 
+ return false 
+ end 
+ local size = part.Size 
+ if math.max(size.X, size.Y, size.Z) < Settings.Materials.MinSize then 
+ return false 
+ end 
+ if part:IsA("MeshPart") and part.TextureID ~= "" then 
+ return false 
+ end 
+ if part:FindFirstChildWhichIsA("SurfaceAppearance") or part:FindFirstChildWhichIsA("Decal") then 
+ return false 
+ end 
+ local mesh = part:FindFirstChildOfClass("SpecialMesh") 
+ if mesh and mesh.TextureId ~= "" then 
+ return false 
+ end 
+ local model = part:FindFirstAncestorOfClass("Model") 
+ while model do 
+ if model:FindFirstChildOfClass("Humanoid") or model:GetAttribute(Settings.IgnoreAttribute) then 
+ return false 
+ end 
+ model = model:FindFirstAncestorOfClass("Model") 
+ end 
+ return true 
+end 
+ 
+function Materials.consider(instance) 
+ if not Materials.active or Materials.touched[instance] or Materials.count >= Settings.Materials.MaxParts then 
+ return 
+ end 
+ if not instance:IsA("BasePart") or instance:IsA("Terrain") or not Materials.eligible(instance) then 
+ return 
+ end 
+ local chosen = hasWord(instance, NameHints, true) or materialByColor(instance) 
+ if not chosen then 
+ return 
+ end 
+ if not instance.CustomPhysicalProperties then 
+ change(instance, "CustomPhysicalProperties", PhysicalProperties.new(instance.Material)) 
+ end 
+ change(instance, "Material", chosen) 
+ Materials.touched[instance] = true 
+ Materials.count += 1 
+end 
+ 
+function Materials.forget(instance) 
+ if Materials.touched[instance] then 
+ restore(instance) 
+ Materials.touched[instance] = nil 
+ Materials.count -= 1 
+ end 
+end 
+ 
+function Materials.restoreAll() 
+ for instance in Materials.touched do 
+ restore(instance) 
+ end 
+ table.clear(Materials.touched) 
+ Materials.count = 0 
+end 
+ 
+-- [3] GODRAY NYATA: berkas cahaya di bercak matahari yang dikelilingi bayangan 
+local Shafts = { list = {}, timer = 0 } 
+ 
+local function sunColor(hour) 
+ local high = math.clamp(math.min(hour - 6, 18 - hour) / 3, 0, 1) 
+ return rgb(255, 182, 112):Lerp(rgb(255, 244, 224), high) 
+end 
+ 
+function Shafts.clear() 
+ for _, shaft in Shafts.list do 
+ shaft.part:Destroy() 
+ end 
+ table.clear(Shafts.list) 
+end 
+ 
+function Shafts.paint(shaft) 
+ local middle = 1 - 0.09 * math.clamp(shaft.alpha, 0, 1) 
+ local transparency = NumberSequence.new({ 
+ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, middle), 
+ NumberSequenceKeypoint.new(0.65, middle), NumberSequenceKeypoint.new(1, 1), 
+ }) 
+ local color = ColorSequence.new(sunColor(World.hour)) 
+ for _, beam in shaft.beams do 
+ beam.Transparency = transparency 
+ beam.Color = color 
+ end 
+ shaft.shown = shaft.alpha 
+end 
+ 
+function Shafts.add(spot, sun, length, camera) 
+ local part = visualPart("GFX_Shaft", Vector3.new(0.2, 0.2, 0.2), { Transparency = 1 }) 
+ part.CFrame = CFrame.new(spot) 
+ part.Parent = camera 
+ local bottom = make("Attachment", {}, part) 
+ local top = make("Attachment", {}, part) 
+ bottom.WorldPosition = spot 
+ top.WorldPosition = spot + sun * length 
+ local beams = {} 
+ for index = 1, 3 do -- tiga lapis agar tepinya lembut 
+ beams[index] = make("Beam", { 
+ Attachment0 = bottom, Attachment1 = top, FaceCamera = true, Segments = 1, 
+ LightEmission = 1, LightInfluence = 0, Width0 = 1.1 * index, Width1 = 0.8 * index, 
+ }, part) 
+ end 
+ local shaft = { part = part, top = top, beams = beams, spot = spot, length = length, alpha = 0, target = 1 } 
+ Shafts.paint(shaft) 
+ table.insert(Shafts.list, shaft) 
+end 
+ 
+-- Panjang berkas bila titik ini memang bercak sinar, selain itu nil 
+function Shafts.measure(spot, sun) 
+ if not sunReaches(spot, sun) then 
+ return nil 
+ end 
+ local shaded = 0 
+ for _, offset in { Vector3.new(3, 0, 0), Vector3.new(-3, 0, 0), Vector3.new(0, 0, 3), Vector3.new(0, 0, -3) } do 
+ if not sunReaches(spot + offset, sun) then 
+ shaded += 1 
+ end 
+ end 
+ local ceiling = cast(spot, Vector3.new(0, 30, 0)) 
+ if ceiling and shaded >= 2 then 
+ return math.clamp((ceiling.Position.Y - spot.Y) / sun.Y, 4, 18) 
+ elseif shaded >= 3 then 
+ return 12 
+ end 
+ return nil 
+end 
+ 
+function Shafts.search(camera, sun, maximum) 
+ local center = camera.Focus.Position 
+ local tries = if isMobile then 3 else 6 
+ for _ = 1, tries do 
+ if #Shafts.list >= maximum then 
+ return 
+ end 
+ local start = center + Vector3.new(math.random(-26, 26), 1, math.random(-26, 26)) 
+ local ground = cast(start, Vector3.new(0, -30, 0)) 
+ if ground then 
+ local spot = ground.Position + Vector3.new(0, 0.3, 0) 
+ local free = true 
+ for _, shaft in Shafts.list do 
+ if (shaft.spot - spot).Magnitude < 4 then 
+ free = false 
+ end 
+ end 
+ if free then 
+ local length = Shafts.measu
