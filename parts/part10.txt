@@ -1,0 +1,325 @@
+d.flap + bird.phase) * 0.7 
+ bird.parts[1].CFrame = frame 
+ bird.parts[2].CFrame = frame * CFrame.Angles(0, 0, flap) * CFrame.new(-0.9, 0, 0) 
+ bird.parts[3].CFrame = frame * CFrame.Angles(0, 0, -flap) * CFrame.new(0.9, 0, 0) 
+ end 
+end 
+ 
+local WingColors = { rgb(255, 150, 40), rgb(250, 215, 60), rgb(240, 240, 235), rgb(90, 150, 255) } 
+local Butterflies = { list = {} } 
+ 
+function Butterflies.clear() 
+ destroyParts(Butterflies.list) 
+end 
+ 
+function Butterflies.update(dt, camera) 
+ if Butterflies.list[1] and Butterflies.list[1].parts[1].Parent ~= camera then 
+ Butterflies.clear() 
+ end 
+ local count = amount("butterflies") 
+ local day = World.hour > 7 and World.hour < 17.5 
+ if not (Settings.Life.Butterflies and day and World.rain < 0.05 and (Lighting:GetAttribute("GFX_Snow") or 0) < 0.05 and World.enclosure < 0.3 
+ and not World.underwater) then 
+ count = 0 
+ end 
+ local focus = camera.Focus.Position 
+ for index = #Butterflies.list, 1, -1 do 
+ if index > count or (Butterflies.list[index].home - focus).Magnitude > 45 then 
+ destroyParts({ table.remove(Butterflies.list, index) }) 
+ end 
+ end 
+ if #Butterflies.list < count then 
+ local start = focus + Vector3.new(math.random(-24, 24), 6, math.random(-24, 24)) 
+ local ground = cast(start, Vector3.new(0, -20, 0)) 
+ if ground and (ground.Material == Enum.Material.Grass or ground.Material == Enum.Material.LeafyGrass) then 
+ local color, wing = WingColors[math.random(#WingColors)], Vector3.new(0.32, 0.02, 0.26) 
+ table.insert(Butterflies.list, { 
+ parts = { piece("GFX_Butterfly", wing, color, camera), piece("GFX_Butterfly", wing, color, camera) }, 
+ home = ground.Position, seed = math.random() * 100, facing = Vector3.new(0, 0, -1), 
+ }) 
+ end 
+ end 
+ for _, fly in Butterflies.list do 
+ local t = World.time * 0.35 + fly.seed 
+ local position = fly.home + Vector3.new( 
+ math.noise(t, fly.seed) * 8, 
+ 1.8 + math.noise(fly.seed, t * 1.7) * 1.4, 
+ math.noise(t, fly.seed + 11) * 8) 
+ local move = position - (fly.last or position) 
+ fly.last = position 
+ local flat = Vector3.new(move.X, 0, move.Z) 
+ if flat.Magnitude > 1e-3 then 
+ fly.facing = flat.Unit 
+ end 
+ local frame = CFrame.lookAt(position, position + fly.facing) 
+ local flap = math.abs(math.sin(World.time * 16 + fly.seed)) * 1.1 
+ fly.parts[1].CFrame = frame * CFrame.Angles(0, 0, -flap) * CFrame.new(-0.17, 0, 0) 
+ fly.parts[2].CFrame = frame * CFrame.Angles(0, 0, flap) * CFrame.new(0.17, 0, 0) 
+ end 
+end 
+ 
+-- [8] DEDAUNAN: bergoyang tertiup angin dan sesekali gugur 
+local SwayWords = wordSet("leaf leaves daun foliage bush semak bendera flag") 
+local TreeWords = wordSet("leaf leaves daun foliage canopy tree pohon") 
+local Foliage = { parts = {}, known = {}, sources = {}, near = {}, timer = 1 } 
+ 
+function Foliage.consider(instance) 
+ if not instance:IsA("BasePart") or instance:IsA("Terrain") or not instance.Anchored then 
+ return 
+ end 
+ if not Foliage.parts[instance] and not instance.CanCollide and instance.Size.Magnitude < 40 
+ and hasWord(instance, SwayWords) then 
+ Foliage.parts[instance] = { base = instance.CFrame, seed = math.random() * 100 } 
+ end 
+ local leafy = instance.Material == Enum.Material.LeafyGrass and not Materials.touched[instance] 
+ if not Foliage.known[instance] and instance.Size.Magnitude > 3 and (leafy or hasWord(instance, TreeWords)) then 
+ Foliage.known[instance] = true 
+ table.insert(Foliage.sources, instance) 
+ end 
+end 
+ 
+function Foliage.stop() 
+ for part, data in Foliage.near do 
+ part.CFrame = data.base 
+ end 
+ table.clear(Foliage.near) 
+end 
+ 
+function Foliage.update(dt, camera) 
+ local limit = amount("foliage") 
+ if not Settings.Life.Foliage or limit == 0 then 
+ Foliage.stop() 
+ return 
+ end 
+ Foliage.timer += dt 
+ if Foliage.timer > 1 then 
+ Foliage.timer = 0 
+ local focus, near, count = camera.Focus.Position, {}, 0 
+ for part, data in Foliage.parts do 
+ if not part.Parent then 
+ Foliage.parts[part] = nil 
+ elseif count < limit and (data.base.Position - focus).Magnitude < 90 then 
+ near[part] = data 
+ count += 1 
+ end 
+ end 
+ for part, data in Foliage.near do 
+ if not near[part] then 
+ part.CFrame = data.base 
+ end 
+ end 
+ Foliage.near = near 
+ end 
+ local strength = math.clamp(Workspace.GlobalWind.Magnitude / 15, 0.25, 2.2) 
+ for part, data in Foliage.near do 
+ local swayX = math.noise(World.time * 0.9, data.seed) * 0.09 * strength 
+ local swayZ = math.noise(data.seed, World.time * 1.1) * 0.09 * strength 
+ part.CFrame = data.base * CFrame.Angles(swayX, 0, swayZ) 
+ end 
+end 
+ 
+local Leaves = { list = {}, timer = 0 } 
+ 
+function Leaves.clear() 
+ for _, leaf in Leaves.list do 
+ leaf.part:Destroy() 
+ end 
+ table.clear(Leaves.list) 
+end 
+ 
+function Leaves.spawn(camera) 
+ if #Foliage.sources == 0 then 
+ return 
+ end 
+ local index = math.random(#Foliage.sources) 
+ local source = Foliage.sources[index] 
+ if not source.Parent then -- pohonnya sudah dihapus game 
+ Foliage.known[source] = nil 
+ table.remove(Foliage.sources, index) 
+ return 
+ end 
+ if (source.Position - camera.Focus.Position).Magnitude > 70 then 
+ return 
+ end 
+ local size = source.Size 
+ local point = source.CFrame:PointToWorldSpace(Vector3.new( 
+ (math.random() - 0.5) * size.X, -size.Y / 2 - 0.1, (math.random() - 0.5) * size.Z)) 
+ local ground = cast(point, Vector3.new(0, -80, 0)) 
+ if not ground or point.Y - ground.Position.Y < 3 then 
+ return 
+ end 
+ local color = source.Color:Lerp(rgb(190, 130, 40), math.random() * 0.6) 
+ local part = piece("GFX_Leaf", Vector3.new(0.35, 0.03, 0.24), color, camera) 
+ part.CFrame = CFrame.new(point) 
+ table.insert(Leaves.list, { 
+ part = part, position = point, floor = ground.Position.Y + 0.05, rest = 0, 
+ seed = math.random() * 100, spin = Vector3.new(math.random(), math.random(), math.random()) * 3, 
+ }) 
+end 
+ 
+function Leaves.update(dt, camera) 
+ if Leaves.list[1] and Leaves.list[1].part.Parent ~= camera then 
+ Leaves.clear() 
+ end 
+ local limit = amount("leaves") 
+ if not Settings.Life.Leaves or World.underwater then 
+ limit = 0 
+ end 
+ Leaves.timer += dt 
+ if Leaves.timer > 0.25 and #Leaves.list < limit then 
+ Leaves.timer = 0 
+ Leaves.spawn(camera) 
+ end 
+ for index = #Leaves.list, 1, -1 do 
+ local leaf = Leaves.list[index] 
+ if leaf.position.Y > leaf.floor then 
+ local sway = Vector3.new( 
+ math.noise(World.time * 0.8, leaf.seed), 0, math.noise(leaf.seed, World.time * 0.8)) * 3 
+ local position = leaf.position + (Workspace.GlobalWind * 0.25 + sway + Vector3.new(0, -1.6, 0)) * dt 
+ leaf.position = Vector3.new(position.X, math.max(position.Y, leaf.floor), position.Z) 
+ local turn = leaf.spin * World.time 
+ if leaf.position.Y > leaf.floor then 
+ leaf.part.CFrame = CFrame.new(leaf.position) * CFrame.Angles(turn.X, turn.Y, turn.Z) 
+ else 
+ leaf.part.CFrame = CFrame.new(leaf.position) * CFrame.Angles(0, turn.Y, 0) -- rebah 
+ end 
+ else 
+ leaf.rest += dt 
+ leaf.part.Transparency = math.clamp((leaf.rest - 4) / 2, 0, 1) 
+ end 
+ if leaf.rest > 6 or index > limit then 
+ leaf.part:Destroy() 
+ table.remove(Leaves.list, index) 
+ end 
+ end 
+end 
+ 
+-- [9] BASAH: badan menetes dan jejak kaki basah setelah dari air atau hujan 
+local Natural = { 
+ [Enum.Material.Sand] = true, [Enum.Material.Snow] = true, [Enum.Material.Mud] = true, 
+ [Enum.Material.Ground] = true, [Enum.Material.Grass] = true, [Enum.Material.Water] = true, 
+} 
+local Wet = { value = 0, marks = {}, travel = 0, side = 1, attachment = nil, emitter = nil } 
+ 
+function Wet.clear() 
+ for _, mark in Wet.marks do 
+ mark.part:Destroy() 
+ end 
+ table.clear(Wet.marks) 
+ if Wet.attachment then 
+ Wet.attachment:Destroy() 
+ Wet.attachment, Wet.emitter = nil, nil 
+ end 
+ Wet.value = 0 
+end 
+ 
+function Wet.update(dt, camera) 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ if not (Settings.Life.Wetness and humanoid and root) then 
+ Wet.clear() 
+ return 
+ end 
+ local swimming = humanoid:GetState() == Enum.HumanoidStateType.Swimming 
+ local below = cast(root.Position, Vector3.new(0, -5, 0)) 
+ local wading = below ~= nil and below.Material == Enum.Material.Water 
+ if swimming or wading then 
+ Wet.value = 1 
+ elseif World.rain > 0.4 and World.enclosure < 0.4 then 
+ Wet.value = math.min(Wet.value + dt * 0.08, 1) 
+ else 
+ Wet.value = math.max(Wet.value - dt / 25, 0) 
+ end 
+ 
+ if not Wet.attachment or Wet.attachment.Parent ~= root then 
+ if Wet.attachment then 
+ Wet.attachment:Destroy() 
+ end 
+ Wet.attachment = make("Attachment", { Name = "GFX_Drip", Position = Vector3.new(0, -0.4, 0) }, root) 
+ Wet.emitter = make("ParticleEmitter", { 
+ Rate = 0, Color = ColorSequence.new(rgb(200, 220, 245)), Size = NumberSequence.new(0.07), 
+ Transparency = NumberSequence.new(0.3), Lifetime = NumberRange.new(0.4, 0.7), 
+ Speed = NumberRange.new(0.5, 1.5), SpreadAngle = Vector2.new(180, 180), 
+ Acceleration = Vector3.new(0, -32, 0), LightInfluence = 1, 
+ }, Wet.attachment) 
+ end 
+ Wet.emitter.Rate = if not swimming and Wet.value > 0.3 then Wet.value * 14 else 0 
+ 
+ for index = #Wet.marks, 1, -1 do 
+ local mark = Wet.marks[index] 
+ mark.age += dt 
+ mark.part.Transparency = math.clamp(0.5 + 0.5 * mark.age / 12, 0, 1) 
+ if mark.age > 12 then 
+ mark.part:Destroy() 
+ table.remove(Wet.marks, index) 
+ end 
+ end 
+ 
+ local velocity = root.AssemblyLinearVelocity 
+ local flat = Vector3.new(velocity.X, 0, velocity.Z) 
+ if Wet.value < 0.35 or swimming or wading or flat.Magnitude < 2 
+ or humanoid.FloorMaterial == Enum.Material.Air then 
+ return 
+ end 
+ Wet.travel += flat.Magnitude * dt 
+ if Wet.travel < 4.4 then 
+ return 
+ end 
+ Wet.travel, Wet.side = 0, -Wet.side 
+ local hit = cast(root.Position + root.CFrame.RightVector * (0.45 * Wet.side), Vector3.new(0, -8, 0)) 
+ if not hit or Natural[hit.Material] or #Wet.marks >= 40 then 
+ return 
+ end 
+ local color = if hit.Instance:IsA("Terrain") then rgb(90, 90, 94) else hit.Instance.Color 
+ local part = piece("GFX_WetStep", Vector3.new(0.55, 0.04, 1), color:Lerp(Color3.new(0, 0, 0), 0.45), camera) 
+ part.Reflectance, part.Transparency = 0.2, 0.5 
+ local position = hit.Position + hit.Normal * 0.02 
+ part.CFrame = CFrame.lookAt(position, position + flat.Unit, hit.Normal) 
+ table.insert(Wet.marks, { part = part, age = 0 }) 
+end 
+ 
+-- [10] FISIKA GERAK: momentum, benturan, lelah, tanjakan, lumpur, dan air 
+local SurfaceDrag = { 
+ [Enum.Material.Mud] = 0.75, [Enum.Material.Snow] = 0.82, [Enum.Material.Sand] = 0.88, 
+ [Enum.Material.LeafyGrass] = 0.95, [Enum.Material.Grass] = 0.97, 
+} 
+local Movement = { 
+ humanoid = nil, base = 16, last = nil, ramp = 1, moving = false, 
+ stamina = 1, landing = 0, fallSpeed = 0, grounded = true, 
+} 
+ 
+function Movement.release() 
+ local humanoid = Movement.humanoid 
+ if humanoid and Movement.last and math.abs(humanoid.WalkSpeed - Movement.last) < 0.05 then 
+ humanoid.WalkSpeed = Movement.base 
+ end 
+ Movement.humanoid, Movement.last = nil, nil 
+end 
+ 
+function Movement.update(dt) 
+ local character = player.Character 
+ local humanoid = character and character:FindFirstChildOfClass("Humanoid") 
+ local root = character and character:FindFirstChild("HumanoidRootPart") 
+ if not (Settings.Movement.Enabled and humanoid and root and humanoid.Health > 0) then 
+ Movement.release() 
+ return 
+ end 
+ if humanoid ~= Movement.humanoid then 
+ Movement.release() 
+ Movement.humanoid, Movement.base = humanoid, humanoid.WalkSpeed 
+ Movement.stamina, Movement.landing = 1, 0 
+ Lighting:SetAttribute("GFX_Stamina", 1) 
+ end 
+ if Movement.last and math.abs(humanoid.WalkSpeed - Movement.last) > 0.05 then 
+ Movement.base = humanoid.WalkSpeed 
+ end 
+ 
+ local velocity = root.AssemblyLinearVelocity 
+ local grounded = humanoid.FloorMaterial ~= Enum.Material.Air 
+ if grounded and not Movement.grounded and Movement.fallSpeed > 40 then 
+ Movement.landing = math.clamp((Movement.fallSpeed - 40) / 60, 0, 1) 
+ end 
+ Movement.grounded = grounded 
+ Movement.fallSpeed = if grounded then 0 else math.max(-velocity.Y, 0) 
+ Movement.landing = math.max(Movement.landing - dt * 1.4,
